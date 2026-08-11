@@ -12,7 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "SANDBOXD_IT=1 vitest run --project integration",
-    "typecheck": "tsc --build"
+    "typecheck": "tsc --build && tsc -p tsconfig.tests.json"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",
