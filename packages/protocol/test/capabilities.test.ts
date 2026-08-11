@@ -138,7 +138,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
       streamingOutput: true,
       outputReplay: true,
       stdin: false,
-      signals: false,
+      signals: true,
       pty: false,
       survivesDaemonRestart: false,
     });

@@ -78,21 +78,22 @@ These facts constrain the implementation:
 - A persistent machine keeps its disk across `stop()`, daemon restart, and
   `Machine.connect(name)`. Guest memory and running processes do not survive.
 - Daemon exit kills the local VM and running commands.
-- Foreground machine operations serialize. A live `execStream` blocks another
-  exec, file I/O, `stop()`, `delete()`, and even the stream generator's
-  `.return()`. Two non-streaming `exec()` calls serialize too.
-- Therefore foreground command concurrency is exactly **one per machine**, and
-  there is no host-side way to signal or interrupt a live stream. A process
-  launched with a fixed `setsid ... &` shell wrapper and fully detached stdio
-  does survive its short launching `exec()`; later operations can inspect and
-  signal its process group.
-- The SDK's `ExecOptions.timeout` is the only working in-flight bound. When it
-  fires, the guest command is killed and the stream ends with exit code 124;
-  the machine remains usable.
+- Each SDK operation still runs one at a time. The daemon therefore keeps
+  launch, status, output, and cancel calls short. A user command is detached
+  before the launch call returns, so a running job does not occupy the SDK's
+  operation queue.
+- A fixed guest runner owns each detached job. It writes immutable output
+  chunks and atomically replaces a small state file. The daemon reads those
+  files with short SDK calls and uses adaptive polling: poll quickly while a
+  job is changing, back off while it is idle, and do one final read after it
+  becomes terminal.
+- The runner is the command's timeout and cancellation boundary. The SDK
+  timeout only bounds an individual management call. A VM stop remains the
+  hard boundary that kills every job in that VM.
 - The SDK reports stdout/stderr data as strings and may emit
   `{ kind: "error", message }`. It has no separate signal or timeout event.
-- `stop()` and `delete()` must never be called while an exec stream is live;
-  they can block indefinitely. A daemon restart is the only forced teardown.
+- `stop()` and `delete()` are short management calls once jobs have detached,
+  but the daemon must still settle or stop the VM before deleting it.
 - An exit code of 124 means timeout only when the daemon's armed deadline has
   passed. Otherwise it is an ordinary user exit code.
 - A published port plus `resources.network: true` enables ordinary public
@@ -104,8 +105,8 @@ These facts constrain the implementation:
   without starting it. In this PoC, recovery may briefly start a stopped
   machine to inspect or delete it. A future SDK `open`/`probe` API can remove
   that limitation without changing the sandbox protocol.
-- Its command timeout includes the fixed launch shim. If the shim cannot
-  complete before the deadline, the command is reported as `launch-failed`.
+- If the runner cannot acknowledge launch before the management-call deadline,
+  the command is reported as `launch-failed`.
 
 The fake backend may support signals and more concurrency for fast contract
 tests, but capability discovery must expose those differences. Tests must not
@@ -223,7 +224,7 @@ omitting it. The real local backend reports, at minimum:
   },
   process: {
     exec: true, streamingOutput: true, outputReplay: true,
-    stdin: false, signals: false, pty: false,
+    stdin: false, signals: true, pty: false,
     survivesDaemonRestart: false
   },
   ingress: {
@@ -236,12 +237,12 @@ omitting it. The real local backend reports, at minimum:
     hostnameAllowlist: false, cidrAllowlist: false
   },
   secrets: { injection: false },
-  limits: { maxConcurrentCommandsPerSandbox: 1 }
+  limits: { maxConcurrentCommandsPerSandbox: 8 }
 }
 ```
 
-The fake backend reports its own values. In particular, `signals: true` or a
-higher test-only concurrency limit must not leak into the smol-local contract.
+The fake backend reports its own values. Both backends use the same managed-job
+contract; backend-specific behavior must still be reported explicitly.
 
 Errors use a closed, sanitized set such as `invalid-argument`,
 `invalid-reference`, `invalid-state`, `operation-conflict`, `fenced`,
@@ -322,7 +323,9 @@ old writers before they reach the backend. Closing a socket or RPC stub does
 not stop a VM or command.
 
 On daemon restart, reconcile every non-terminal row. Mark commands that cannot
-survive restart as interrupted with `daemon-restart`; never relaunch them.
+survive restart as interrupted with `daemon-restart`; never relaunch or adopt a
+detached job. The VM dies with the daemon, so the runner is not a durable
+service across daemon restarts.
 Reconnect persistent machines with `Machine.connect(name, { target: "local" })`.
 Because 1.7.4 has no non-starting probe, cleanup after a daemon restart may
 briefly boot a stopped machine before stopping or deleting it.
@@ -330,17 +333,14 @@ Repair or fail in-progress workspace/checkpoint operations, expire overdue
 sandboxes, and garbage-collect machines/disks/ports for terminal rows. Missing
 machines are handled as an idempotent cleanup result.
 
-Destroy first enters `destroying`, which blocks new writes. It then settles
-commands, takes a final checkpoint, deletes the machine, releases the port,
-and records the result. Explicit destroy is safe by default: if command
-settling or the final checkpoint fails, leave the sandbox intact and report the
-failure. `discardWorkspace: true` is the deliberate escape hatch. Expiry may
-proceed best-effort so abandoned sandboxes do not accumulate.
-
-Never call local `stop()` or `delete()` while an exec stream is live. If a
-stream cannot finish, report the truthful failure or `outcome-unknown` and let
-restart/reconciliation complete teardown; do not pretend a daemon timer
-aborted the SDK call.
+Destroy first enters `destroying`, which blocks new writes. It then asks the
+runner to stop jobs cooperatively, waits for the bounded result, takes a final
+checkpoint, stops and deletes the machine, releases the port, and records the
+result. VM stop is the hard containment boundary, but it is not evidence that
+an individual cancel succeeded. Explicit destroy is safe by default: if
+cooperative cancellation or the final checkpoint fails, leave the sandbox
+intact and report the failure. `discardWorkspace: true` is the deliberate escape hatch.
+Expiry may proceed best-effort so abandoned sandboxes do not accumulate.
 
 ## 9. Commands
 
@@ -349,17 +349,33 @@ environment sizes, a normalized absolute cwd at or below `/workspace`, and a
 daemon maximum timeout (initially 1800 seconds). Reject environment names such
 as `PATH`, `LD_*`, `BASH_ENV`, `IFS`, and `SHELLOPTS`.
 
-For smol-local, launch through a fixed daemon-owned guest shim held by
-`execStream`. Keep the launch handshake so the daemon can distinguish
-launch-failed from a command that started. Do not rely on a pidfile or a second
-exec for cancellation: the local machine queue makes that ineffective.
+Every user command is a managed job. There is no foreground/background mode.
+`startCommand` makes short SDK calls that submit the argv, start the fixed
+daemon-owned guest runner, wait for its launch acknowledgement, and return a
+`Command`. The command remains live in the guest after that call returns. The
+old `exec` name is a temporary PoC alias.
 
-Pass the effective timeout to the SDK on every launch. The daemon records a
-cancel request, but with `signals: false` a running command terminalizes only
-when it exits or the SDK timeout fires. Classify exit 124 as `timeout` only if
-the armed deadline has passed; otherwise preserve exit code 124 as a user
-result. Backends that advertise `signals: true` may use the normal
-SIGTERM/SIGKILL cancellation path.
+The runner receives the user argv as data, not as shell text. It creates a
+separate process group, writes bounded immutable event chunks, and atomically
+replaces its state file. State includes the launch result, deadline, exit code,
+and terminal reason. The daemon never treats a missing or stale state file as
+success.
+
+`Command.events()` and `Command.inspect()` use the short management calls and
+adaptive polling described in §3. `Command.wait()` waits for terminal state
+and returns the final `CommandInfo`; it does not start a second execution path.
+
+Cancellation is cooperative: `cancel` records a request, and the runner asks
+the process group to terminate and records the resulting terminal state. A
+runner that cannot respond is not reported as successfully canceled. Stop and
+destroy may use VM stop as their hard boundary after the bounded cooperative
+cancel wait.
+
+The daemon timeout is enforced by the runner, while SDK timeouts bound each
+launch, poll, or cancel call. Preserve an ordinary user exit code of 124; only
+the runner's recorded deadline reason means `timeout`. A failed management
+call or missing terminal state becomes a closed failure or `outcome-unknown`,
+never inferred success.
 
 The command state machine is:
 
@@ -367,28 +383,19 @@ The command state machine is:
 accepted -> running -> succeeded|failed|canceled|timeout|interrupted
 ```
 
-Each terminal state is committed once with its final event. A stream error is
-mapped to a closed reason code (`launch-failed`, `timeout`, `canceled`,
+Each terminal state is committed once with its final event. A runner or
+management error is mapped to a closed reason code (`launch-failed`, `timeout`, `canceled`,
 `daemon-restart`, `guest-stop`, or `stream-lost`). Keep output in a bounded
 durable spool and apply backpressure; slow subscribers do not hold the session
 mutex forever.
 
-### Long-running processes
+### Managed services
 
-`execStream` cannot support a long-running process plus other machine calls.
-A1.7 verified that a short, non-streaming `exec()` can instead launch a
-process with `setsid`, detached standard streams, and `&`; the process remains
-alive after that call returns and later SDK operations can signal its process
-group.
-
-Use this only to launch one fixed, daemon-owned guest supervisor. The launch
-shell text and paths are daemon constants; caller text is never interpolated.
-Validate the returned PID and record it with the current boot identity. The
-supervisor provides start, bounded output spooling, status/wait, and
-process-group cancel through guest state files and fixed commands. Do not
-expand it into SSH, a PTY system, or general orchestration. Until the
-supervisor contract is tested, long-running services and preview remain
-explicit unsupported capabilities.
+The same runner handles short commands and long-running services. Wrangler is
+started as a managed job, so later commands, file transfers, polling, and
+preview checks can use the machine while it runs. The runner is deliberately
+small: launch, bounded output, status/wait, timeout, and cooperative cancel.
+It is not SSH, a PTY system, or general orchestration.
 
 ## 10. Workspace and checkpoints
 
@@ -437,14 +444,16 @@ general port-forwarding capability.
 The milestone is complete when the real smol-local integration suite proves:
 
 1. Authentication and capability discovery show the pinned backend, open-egress
-   PoC mode, `signals: false`, and concurrency 1.
+   PoC mode, cooperative signals, and the daemon's managed-job limit.
 2. Creation uses only the daemon-owned profile, persistent disk, image, and
    loopback port; a second guest is rejected at the configured capacity.
 3. A guest command runs from structured argv, streams stdout/stderr, replays
    output by cursor, and never executes on the host.
-4. A second command is not run concurrently on the same real machine.
-5. SDK timeout kills a long command; exit 124 classification follows the
-   armed-deadline rule; cancel is truthful about the lack of signals.
+4. Multiple managed jobs obey the daemon's job limit while short SDK
+   management calls remain serial on the machine.
+5. The runner enforces command deadlines, cancellation is cooperative, and VM
+   stop is the hard boundary; exit 124 is classified from runner state, not
+   guessed from an SDK call.
 6. Workspace upload, edits, checkpoint, restore, download, and archive
    validation work across stop/start and daemon restart.
 7. A preview on port 8787 is reachable through loopback and guest commands
@@ -455,7 +464,8 @@ The milestone is complete when the real smol-local integration suite proves:
    machines, repairs staging checkpoints, expires overdue sandboxes, and
    cleans up missing/failed machines.
 10. Destroy checkpoints by default, honors explicit discard, is idempotent,
-    and never deletes a live local exec stream.
+    requests cooperative job cancellation, and uses VM stop as its hard
+    boundary.
 11. References enforce owner, permissions, expiry, and fencing; old refs can
     read but cannot write after a fence.
 12. The fake backend runs the same contract tests without becoming the
@@ -472,11 +482,11 @@ connect, and delete behavior instead of an incomplete process-local list.
 3. Implement the SQLite journal, lifecycle state machine, idempotency, refs,
    fencing, and startup reconciliation.
 4. Implement `SmolLocalBackend` against pinned 1.7.4 and run lifecycle,
-   persistence, serial-exec, SDK-timeout, egress, and preview integration
+   persistence, managed-job, management-call-timeout, egress, and preview integration
    tests.
 5. Implement workspace generations, archive validation, checkpoints, restore,
    and safe destruction.
-6. Implement and test the narrow detached guest supervisor described above.
+6. Implement and test the narrow detached guest runner described above.
 7. Add repository materialization, fresh `npm ci`, and the preview smoke test.
 8. Add expiry/GC and the full acceptance suite.
 9. Build the thin OpenCode adapter in a neutral host directory, including the
