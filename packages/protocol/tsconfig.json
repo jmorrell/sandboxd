@@ -3,7 +3,13 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "dist",
-    "types": []
+    "types": [],
+    // DOM is present for TYPES ONLY: SPEC.md §6 types the workspace transfer
+    // and event-stream signatures as `ReadableStream<Uint8Array>` /
+    // `ReadableStream<CommandEvent>`, and `types: []` leaves no other
+    // declaration of it. Nothing in src/ touches a DOM API at runtime — this
+    // package imports zod and nothing else.
+    "lib": ["ES2023", "DOM"]
   },
   "include": ["src"]
 }
