@@ -9,7 +9,10 @@ import {
   LimitExceededDetailsSchema,
   OperationConflictDetailsSchema,
   SandboxdErrorSchema,
+  decodeWireError,
+  encodeWireError,
   type ErrorCode,
+  type SandboxdError,
 } from "../src/index.js";
 import {
   ascii,
@@ -214,5 +217,61 @@ describe("details schemas in isolation", () => {
   it("operation-conflict validates the operation id", () => {
     expectAccepts(OperationConflictDetailsSchema, { operationId: VALID_OPERATION_ID });
     expectRejects(OperationConflictDetailsSchema, { operationId: ascii(129) });
+  });
+});
+
+// --------------------------------------------------------------------------
+// The wire encoding (SPEC.md §6.1)
+// --------------------------------------------------------------------------
+
+describe("wire encoding", () => {
+  it("round-trips every code, details included", () => {
+    const errors: SandboxdError[] = [
+      createSandboxdError("invalid-reference"),
+      createSandboxdError("fenced"),
+      createSandboxdError("backend-failure"),
+      createSandboxdError("limit-exceeded", { details: { limit: 32 } }),
+      createSandboxdError("cursor-pruned", { details: { earliestRetainedSequence: 7 } }),
+      createSandboxdError("operation-conflict", { details: { operationId: "op-1" } }),
+      createSandboxdError("not-found", { details: { artifactsExpired: true } }),
+    ];
+    for (const error of errors) {
+      const encoded = encodeWireError(error);
+      expect(typeof encoded).toBe("string");
+      expect(decodeWireError(encoded)).toEqual(error);
+    }
+  });
+
+  it("decodes from a thrown Error as well as a string", () => {
+    const error = createSandboxdError("fenced");
+    expect(decodeWireError(new Error(encodeWireError(error)))).toEqual(error);
+  });
+
+  const notWireErrors: ReadonlyArray<[label: string, value: unknown]> = [
+    ["plain text", "something went wrong"],
+    ["empty string", ""],
+    ["valid JSON that is not an error", '{"hello":"world"}'],
+    ["a code with no message", '{"code":"fenced"}'],
+    ["a code with the wrong message", '{"code":"fenced","message":"nope","retryable":false}'],
+    ["an unknown code", '{"code":"kaboom","message":"x","retryable":false}'],
+    ["limit-exceeded without its details", '{"code":"limit-exceeded","message":"A protocol limit was exceeded.","retryable":false}'],
+    ["null", null],
+    ["a number", 42],
+    ["an object", { code: "fenced" }],
+    ["an Error with a non-JSON message", new Error("kaboom")],
+  ];
+
+  it.each(notWireErrors)("returns null for %s", (_label, value) => {
+    expect(decodeWireError(value)).toBeNull();
+  });
+
+  it("never lets an unvalidated payload through", () => {
+    // A message that parses but carries an extra field is rejected: the schema
+    // is strict, so no unreviewed data can ride along (§6.1).
+    const smuggled = JSON.stringify({
+      ...createSandboxdError("fenced"),
+      hostPath: "/Users/someone/secret",
+    });
+    expect(decodeWireError(smuggled)).toBeNull();
   });
 });

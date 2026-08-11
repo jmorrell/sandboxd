@@ -268,3 +268,65 @@ export function createSandboxdError<C extends ErrorCode>(
   };
   return SandboxdErrorSchema.parse(candidate) as SandboxdErrorOf<C>;
 }
+
+// --------------------------------------------------------------------------
+// The wire encoding (SPEC.md §6.1)
+// --------------------------------------------------------------------------
+
+/**
+ * ## How a `SandboxdError` travels over RPC
+ *
+ * Cap'n Web (§5) propagates a thrown `Error` to the caller, carrying its
+ * `message`; it has no notion of a structured error payload. The protocol
+ * therefore fixes one encoding, and it is part of the wire contract rather
+ * than a daemon implementation detail:
+ *
+ * > **An RPC failure is an `Error` whose `message` is
+ * > `JSON.stringify(SandboxdError)` and which carries no other properties.**
+ *
+ * Three consequences, all load-bearing for §6.1's "One module owns every
+ * externally visible string":
+ *
+ * - The payload is *complete*: `details` survives, which §6.1 requires for
+ *   `cursor-pruned`, `limit-exceeded` and `operation-conflict`. Sending the
+ *   bare `code` would drop the only actionable part.
+ * - The payload is *closed*: {@link decodeWireError} re-validates against
+ *   {@link SandboxdErrorSchema}, so a message that is not a protocol error is
+ *   a protocol violation, never something a client coerces into a plausible
+ *   code.
+ * - "No other properties" is a security requirement, not tidiness. Cap'n Web
+ *   serializes an error's own enumerable properties, so anything hung off the
+ *   Error becomes a second, unreviewed channel — exactly what §6.1's ban on
+ *   raw SDK errors, host paths and stack traces exists to prevent.
+ *
+ * Both ends import these two functions so the encoding cannot drift.
+ */
+export function encodeWireError(error: SandboxdError): string {
+  return JSON.stringify(error);
+}
+
+/**
+ * Recover the {@link SandboxdError} from a wire message or a thrown `Error`.
+ *
+ * Returns `null` when the input is not a valid encoded protocol error — the
+ * caller decides whether that is a protocol violation (it is) rather than
+ * this function guessing a code.
+ */
+export function decodeWireError(source: unknown): SandboxdError | null {
+  const message =
+    typeof source === "string"
+      ? source
+      : source instanceof Error && typeof source.message === "string"
+        ? source.message
+        : null;
+  if (message === null) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(message);
+  } catch {
+    return null;
+  }
+  const result = SandboxdErrorSchema.safeParse(parsed);
+  return result.success ? result.data : null;
+}

@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
     "@sandboxd/protocol": "*",
@@ -14,5 +17,9 @@
   },
   "devDependencies": {
     "@types/ws": "^8.0.0"
+  },
+  "bin": {
+    "sandboxd": "./dist/bin/sandboxd.js",
+    "sandboxd-admin": "./dist/bin/sandboxd-admin.js"
   }
 }

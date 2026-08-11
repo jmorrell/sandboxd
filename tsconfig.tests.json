@@ -6,8 +6,30 @@
     "declarationMap": false,
     "sourceMap": false,
     "noEmit": true,
-    "types": ["node"],
-    "lib": ["ES2023", "DOM"]
+    "types": [
+      "node"
+    ],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "paths": {
+      "@sandboxd/protocol": [
+        "./packages/protocol/src/index.ts"
+      ],
+      "@sandboxd/daemon": [
+        "./packages/daemon/src/index.ts"
+      ],
+      "@sandboxd/client": [
+        "./packages/client/src/index.ts"
+      ],
+      "@sandboxd/client/cli": [
+        "./packages/client/src/cli.ts"
+      ]
+    }
   },
-  "include": ["packages/*/test/**/*.ts", "test/**/*.ts"]
+  "include": [
+    "packages/*/test/**/*.ts",
+    "test/**/*.ts"
+  ]
 }
