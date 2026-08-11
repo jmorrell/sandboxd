@@ -6,9 +6,9 @@ plain: the daemon is a local adapter around `smolmachines`, not a general
 sandbox platform.
 
 The design incorporates the measured `smolmachines` 1.7.4 behavior in
-`spikes/SPIKE_A1_3_FINDINGS.md` and the repository-bootstrap decisions in
-`SANDBOXD_BUILD_BRIEF.md`, `REPOSITORY_BOOTSTRAP_NOTES.md`, and
-`opencode-notes.md`.
+`spikes/SPIKE_A1_3_FINDINGS.md` and `spikes/SPIKE_A1_4_FINDINGS.md`, plus the
+repository-bootstrap decisions in `SANDBOXD_BUILD_BRIEF.md`,
+`REPOSITORY_BOOTSTRAP_NOTES.md`, and `opencode-notes.md`.
 
 ## 1. Goal and scope
 
@@ -388,6 +388,11 @@ versioned archive. Before extraction, reject absolute paths, `..` traversal,
 devices, unsafe links, excessive entries, excessive size, and excessive
 extraction time. The same workspace boundary applies to command cwd and file
 operations.
+
+A1.4 verified that public SDK `readFile` and `writeFile` calls see the same
+image filesystem as guest commands, and that those files survive
+stop/reconnect. Use that public file API to stage archive bytes. Do not reach
+through the SDK to Smol's host storage layout.
 
 Workspace generations use an idempotent symlink/rename scheme. A checkpoint
 contains uncommitted files plus enough metadata to restore the workspace; a
