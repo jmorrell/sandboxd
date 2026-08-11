@@ -6,8 +6,9 @@ plain: the daemon is a local adapter around `smolmachines`, not a general
 sandbox platform.
 
 The design incorporates the measured `smolmachines` 1.7.4 behavior in
-`spikes/SPIKE_A1_3_FINDINGS.md` and `spikes/SPIKE_A1_4_FINDINGS.md`, plus the
-repository-bootstrap decisions in `SANDBOXD_BUILD_BRIEF.md`,
+`spikes/SPIKE_A1_3_FINDINGS.md`, `spikes/SPIKE_A1_4_FINDINGS.md`, and
+`spikes/SPIKE_A2_SUPERVISOR_FINDINGS.md`, plus the repository-bootstrap
+decisions in `SANDBOXD_BUILD_BRIEF.md`,
 `REPOSITORY_BOOTSTRAP_NOTES.md`, and `opencode-notes.md`.
 
 ## 1. Goal and scope
@@ -372,13 +373,17 @@ mutex forever.
 ### Long-running processes
 
 `execStream` cannot support a long-running process plus other machine calls.
-Before promising Wrangler or any background service, run the supervisor
-spike: determine whether the image's `smolvm-agent` has a usable detached-job
-and control channel. If it does, use a narrow guest supervisor for start,
-output spooling, status/wait, and cancel. If it does not, implement the
-smallest fixed guest supervisor needed for those operations. Do not expand it
-into SSH, a PTY system, or general orchestration. Until this is settled,
-long-running services are an explicit unsupported capability.
+The A2 spike found an internal agent background-start primitive, but the
+public Node SDK does not expose it and the agent has no job status, output, or
+cancel API.
+
+First add the smallest upstream SDK method that exposes the existing detached
+start and returns its PID. Then use it to launch one fixed, daemon-owned guest
+supervisor for start, bounded output spooling, status/wait, and process-group
+cancel. Persist its control state in guest files visible through public SDK
+file I/O. Do not expand it into SSH, a PTY system, or general orchestration.
+Until this seam and supervisor contract are tested, long-running services and
+preview remain explicit unsupported capabilities.
 
 ## 10. Workspace and checkpoints
 
