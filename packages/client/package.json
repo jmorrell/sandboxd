@@ -1,0 +1,20 @@
+{
+  "name": "@sandboxd/client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "sbx": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sandboxd/protocol": "*",
+    "capnweb": "*",
+    "ws": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.0.0"
+  }
+}
