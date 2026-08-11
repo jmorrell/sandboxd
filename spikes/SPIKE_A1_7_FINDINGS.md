@@ -2,6 +2,11 @@
 
 Date: 2026-08-11
 
+> Correction (A1.8): the image variant still called `exec()`, so it tested the
+> base VM even when `image` was supplied at creation. Detachment from
+> `exec()` remains valid. Detachment inside `run(image, …)` does not survive
+> the end of that foreground image invocation.
+
 ## Questions
 
 1. Does using non-streaming `Machine.exec()` allow concurrent foreground

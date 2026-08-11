@@ -78,6 +78,14 @@ These facts constrain the implementation:
 - A persistent machine keeps its disk across `stop()`, daemon restart, and
   `Machine.connect(name)`. Guest memory and running processes do not survive.
 - Daemon exit kills the local VM and running commands.
+- On the local target, `Machine.create({ image })` does not make later
+  `exec()` calls run in that OCI image. `Machine.run(image, argv)` does, but
+  it is a foreground container invocation: detached children are killed when
+  the invocation ends.
+- The daemon therefore uses one finite `run()` call to copy the pinned
+  image's Node/npm toolchain and required dynamic libraries into shared
+  persistent storage. Managed jobs then execute in the base VM through short
+  `exec()` calls using that private toolchain.
 - Each SDK operation still runs one at a time. The daemon therefore keeps
   launch, status, output, and cancel calls short. A user command is detached
   before the launch call returns, so a running job does not occupy the SDK's
@@ -406,10 +414,18 @@ devices, unsafe links, excessive entries, excessive size, and excessive
 extraction time. The same workspace boundary applies to command cwd and file
 operations.
 
-A1.4 verified that public SDK `readFile` and `writeFile` calls see the same
-image filesystem as guest commands, and that those files survive
-stop/reconnect. Use that public file API to stage archive bytes. Do not reach
-through the SDK to Smol's host storage layout.
+A1.4 verified that public SDK `readFile` and `writeFile` calls see the base
+guest filesystem and survive stop/reconnect. A1.8 verified that `/workspace`
+is also visible during a finite `run(image, argv)` call. Use the public file
+API to stage archive bytes. Do not reach through the SDK to Smol's host
+storage layout.
+
+`/workspace/.sandboxd` is reserved for daemon-owned runtime files, including
+the image-derived toolchain and live job state. Workspace upload rejects that
+top-level name, and downloads/checkpoints exclude it. User code can still
+modify it because commands share the same single-tenant workspace;
+per-command cancellation is therefore cooperative. VM stop/delete remains
+the hard containment boundary.
 
 Workspace generations use an idempotent symlink/rename scheme. A checkpoint
 contains uncommitted files plus enough metadata to restore the workspace; a
@@ -475,15 +491,28 @@ The real backend cannot implement the fake backend's machine-enumeration test
 hooks with the public 1.7.4 SDK. Real cleanup is verified through create,
 connect, and delete behavior instead of an incomplete process-local list.
 
-## 13. Implementation order
+## 13. Next work and implementation order
+
+The current checkpoint has lifecycle, journal/recovery foundations, the real
+smol-local adapter, and detached managed commands. The next implementation
+slice is workspace transfer and checkpoints:
+
+1. Reserve `.sandboxd` and implement safe archive validation.
+2. Implement atomic workspace generations for upload/download.
+3. Implement checkpoint creation, restore, retention, and crash recovery.
+4. Integrate final checkpoint behavior with safe destroy.
+
+After that, materialize repositories, run a fresh `npm ci` with the private
+toolchain, add the Wrangler preview smoke test, then complete expiry/GC and the
+full acceptance suite. The longer ordering is:
 
 1. Finish protocol schemas, errors, capabilities, and operation IDs.
 2. Make backend selection fail closed; keep the fake backend test-injected.
 3. Implement the SQLite journal, lifecycle state machine, idempotency, refs,
    fencing, and startup reconciliation.
 4. Implement `SmolLocalBackend` against pinned 1.7.4 and run lifecycle,
-   persistence, managed-job, management-call-timeout, egress, and preview integration
-   tests.
+   persistence, managed-job, management-call-timeout, egress, and preview
+   integration tests.
 5. Implement workspace generations, archive validation, checkpoints, restore,
    and safe destruction.
 6. Implement and test the narrow detached guest runner described above.

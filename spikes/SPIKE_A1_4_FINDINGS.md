@@ -2,6 +2,11 @@
 
 Date: 2026-08-11
 
+> Correction (A1.8): this spike passed `image` to `Machine.create()` but used
+> `exec()`. On the local target that executes in the base VM, not the OCI
+> image. The persistence/file-I/O result remains valid for the base guest;
+> A1.8 separately verifies the `/workspace` boundary used by `run(image, …)`.
+
 ## Question
 
 When a persistent local machine uses an OCI image, do the public SDK's
