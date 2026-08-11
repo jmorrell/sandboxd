@@ -43,8 +43,17 @@ describe.runIf(enabled && image !== undefined)("SmolLocalBackend on debian-mbp",
       expect(events.some((event) => event.kind === "stderr")).toBe(true);
       expect(events.at(-1)).toMatchObject({ kind: "exit", exitCode: 0 });
 
+      await handle.writeFile("/run/sbx/backend-io", new TextEncoder().encode("persistent"));
+      expect(new TextDecoder().decode(await handle.readFile("/run/sbx/backend-io"))).toBe(
+        "persistent",
+      );
+
       await handle.stop();
-      expect(await backend.connectMachine(machine.machineName)).not.toBeNull();
+      const reconnected = await backend.connectMachine(machine.machineName);
+      expect(reconnected).not.toBeNull();
+      expect(new TextDecoder().decode(await reconnected!.readFile("/run/sbx/backend-io"))).toBe(
+        "persistent",
+      );
     } finally {
       await backend.machineHandle(machine.machineName).deleteMachine();
     }

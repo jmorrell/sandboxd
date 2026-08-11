@@ -36,7 +36,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { writeFileAtomicSync } from "../journal/db.js";
 import type {
@@ -498,7 +498,7 @@ function guestToHost(root: string, guestPath: string): string {
   if (!guestPath.startsWith("/")) throw new Error("guest path must be absolute");
   const target = resolve(root, `.${guestPath}`);
   const fromRoot = relative(root, target);
-  if (fromRoot === "" || fromRoot.startsWith("..") || fromRoot.startsWith("/")) {
+  if (fromRoot === "" || fromRoot === ".." || fromRoot.startsWith("../") || isAbsolute(fromRoot)) {
     throw new Error("guest path escapes machine root");
   }
   return target;

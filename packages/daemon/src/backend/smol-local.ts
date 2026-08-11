@@ -53,7 +53,15 @@ export class SmolLocalBackend implements SandboxBackend {
 
   async connectMachine(machineName: string): Promise<MachineHandle | null> {
     try {
-      await this.#machine(machineName);
+      const cached = this.#machines.get(machineName);
+      if (cached === undefined) {
+        await this.#machine(machineName);
+      } else if (normalizeState(await cached.state()) !== "running") {
+        // `Machine.connect` starts a persisted machine, but our cached handle
+        // remains stopped after `stop()`. Explicitly restart that handle so a
+        // same-process stop/connect has the same semantics as recovery.
+        await cached.start();
+      }
       return new SmolMachineHandle(this, machineName);
     } catch (error) {
       if (isNotFound(error)) return null;
