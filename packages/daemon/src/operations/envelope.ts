@@ -177,6 +177,26 @@ export interface OperationIdentity {
 export interface AdmitContext extends OperationIdentity {
   readonly db: DatabaseSync;
   readonly now: number;
+  /**
+   * Record the session id this operation created, for operations admitted
+   * with `sessionId: null`.
+   *
+   * §8.1 gives `operations` a `session_id` column, but `create` mints the
+   * session id *inside* its own admit transaction — there is nothing to
+   * declare beforehand and nothing to fence against. Without this hook the
+   * `creating` row would have no link back to its operation, and §8.4 pass 3
+   * ("every repair updates resource and operation rows in one transaction")
+   * would be unimplementable.
+   *
+   * The bound id is written into the operation row's `session_id` and is
+   * deliberately **excluded from replay matching** (see
+   * {@link recordedFieldsMatch}): the operation declared `null`, so `null` is
+   * what a replay declares too, and `(owner_id, operation_id)` already
+   * identifies the row uniquely.
+   *
+   * Throws if the operation declared a session id.
+   */
+  bindSessionId(sessionId: string): void;
 }
 
 /** Runs outside SQLite. Nothing here may touch the journal. */
@@ -443,9 +463,15 @@ type Admission<TRecord> =
   | { readonly kind: "replay-ledger"; readonly state: TerminalOperationState };
 
 function recordedFieldsMatch(row: OperationRow, identity: OperationIdentity): boolean {
+  // A session-less operation (`create`) binds its session id inside the admit
+  // transaction (see AdmitContext.bindSessionId), so the recorded column holds
+  // a value the replay cannot possibly declare. The other three recorded
+  // fields plus the (owner_id, operation_id) key still pin the operation.
+  const sessionMatches =
+    identity.sessionId === null || (row.session_id ?? null) === identity.sessionId;
   return (
     row.kind === identity.kind &&
-    (row.session_id ?? null) === identity.sessionId &&
+    sessionMatches &&
     row.params_hash === identity.paramsHash &&
     (row.fencing_generation ?? null) === identity.fencingGeneration
   );
@@ -500,9 +526,11 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
   if (ledger !== undefined) {
     // The ledger has no `fencing_generation` column (§8.1), so the recorded
     // fields it can compare are kind, session and params hash.
+    const ledgerSessionMatches =
+      identity.sessionId === null || (ledger.session_id ?? null) === identity.sessionId;
     if (
       ledger.kind !== identity.kind ||
-      (ledger.session_id ?? null) !== identity.sessionId ||
+      !ledgerSessionMatches ||
       ledger.params_hash !== identity.paramsHash
     ) {
       throw conflict(identity.operationId, "ledger-params-mismatch");
@@ -535,13 +563,24 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
     }
   }
 
-  spec.admit?.({ ...identity, db, now });
+  let boundSessionId = identity.sessionId;
+  spec.admit?.({
+    ...identity,
+    db,
+    now,
+    bindSessionId: (sessionId: string): void => {
+      if (identity.sessionId !== null) {
+        throw new TypeError("bindSessionId is only valid for a session-less operation");
+      }
+      boundSessionId = sessionId;
+    },
+  });
 
   db.prepare(INSERT_OPERATION).run(
     identity.ownerId,
     identity.operationId,
     identity.kind,
-    identity.sessionId,
+    boundSessionId,
     identity.paramsHash,
     identity.fencingGeneration,
     now,
