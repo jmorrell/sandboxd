@@ -223,6 +223,10 @@ class FakeMachineHandle implements MachineHandle {
   exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {
     return this.#backend.exec(this.machineName, argv, options);
   }
+
+  run(_image: string, argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {
+    return this.#backend.exec(this.machineName, argv, options);
+  }
 }
 
 export class FakeBackend implements SandboxBackend {

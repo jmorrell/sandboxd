@@ -200,6 +200,24 @@ export class SmolLocalBackend implements SandboxBackend {
     };
   }
 
+  async run(
+    machineName: string,
+    image: string,
+    argv: readonly string[],
+    options: ExecOptions = {},
+  ): Promise<ExecResult> {
+    const result = await (await this.#machine(machineName)).run(image, [...argv], {
+      ...(options.cwd === undefined ? {} : { workdir: options.cwd }),
+      ...(options.env === undefined ? {} : { env: { ...options.env } }),
+      ...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds }),
+    });
+    return {
+      exitCode: result.exitCode,
+      stdout: new TextEncoder().encode(result.stdout),
+      stderr: new TextEncoder().encode(result.stderr),
+    };
+  }
+
   async listMachines(): Promise<MachineRecord[]> {
     throw inspectionUnsupported();
   }
@@ -245,6 +263,10 @@ class SmolMachineHandle implements MachineHandle {
 
   exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {
     return this.backend.exec(this.machineName, argv, options);
+  }
+
+  run(image: string, argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {
+    return this.backend.run(this.machineName, image, argv, options);
   }
 
   execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {

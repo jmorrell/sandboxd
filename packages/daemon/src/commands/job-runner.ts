@@ -7,8 +7,10 @@ import {
 
 /** Version of the private daemon-to-runner file protocol. */
 export const JOB_PROTOCOL_VERSION = 1 as const;
-export const JOB_ROOT = "/run/sandboxd/jobs";
-export const JOB_RUNNER_PATH = "/run/sandboxd/job-runner.mjs";
+export const JOB_ROOT = "/workspace/.sandboxd/jobs";
+export const JOB_RUNNER_PATH = "/workspace/.sandboxd/job-runner.mjs";
+export const JOB_TOOLCHAIN_ROOT = "/workspace/.sandboxd/toolchain";
+export const JOB_TOOLCHAIN_MARKER = `${JOB_TOOLCHAIN_ROOT}/image.txt`;
 export const JOB_EVENT_CHUNK_BYTES = 64 * 1024;
 export const JOB_EVENT_PAYLOAD_BYTES = JOB_EVENT_CHUNK_BYTES - 1;
 export const JOB_UNACKED_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -183,6 +185,8 @@ export function parseJobEvent(input: Uint8Array): JobEventChunk {
 
 /** Fixed shell launch for a real image guest. User argv/env never enter this program. */
 export const SMOL_JOB_LAUNCH_SCRIPT = String.raw`set -eu
+PATH=/workspace/.sandboxd/toolchain/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 runner=$1
 request=$2
 state=$3
@@ -198,6 +202,44 @@ while [ ! -s "$state" ]; do
 done
 printf '%s\n' "$pid"
 `;
+
+/** Copy the pinned image's Node/npm toolchain onto the VM's shared workspace. */
+export const SMOL_TOOLCHAIN_BOOTSTRAP_SCRIPT = String.raw`set -eu
+root=$1
+image=$2
+mkdir -p "$root/bin" "$root/lib"
+cp /usr/local/bin/node "$root/bin/node.bin"
+ldd /usr/local/bin/node | while read -r first second third rest; do
+  case "$second" in
+    '=>') path=$third ;;
+    *) path=$first ;;
+  esac
+  case "$path" in
+    /*) [ -f "$path" ] && cp -L "$path" "$root/lib/$(basename "$path")" ;;
+  esac
+done
+loader=$(ldd /usr/local/bin/node | awk '/ld-linux|ld-musl/ { for (i=1; i<=NF; i++) if ($i ~ /^\//) { print $i; exit } }')
+[ -n "$loader" ]
+loader_name=$(basename "$loader")
+printf '#!/bin/sh\nexec "%s/lib/%s" --library-path "%s/lib" "%s/bin/node.bin" "$@"\n' \
+  "$root" "$loader_name" "$root" "$root" > "$root/bin/node"
+chmod 0755 "$root/bin/node"
+rm -rf "$root/lib/node_modules"
+cp -a /usr/local/lib/node_modules "$root/lib/node_modules"
+ln -sfn ../lib/node_modules/npm/bin/npm-cli.js "$root/bin/npm"
+ln -sfn ../lib/node_modules/npm/bin/npx-cli.js "$root/bin/npx"
+printf '%s' "$image" > "$root/image.txt"
+`;
+
+export function buildSmolToolchainBootstrapArgv(image: string): string[] {
+  if (image.length < 1 || image.length > 1024 || image.includes("\0")) {
+    throw new Error("toolchain image is invalid");
+  }
+  return [
+    "/bin/sh", "-c", SMOL_TOOLCHAIN_BOOTSTRAP_SCRIPT, "sandboxd-toolchain",
+    JOB_TOOLCHAIN_ROOT, image,
+  ];
+}
 
 /** FakeBackend already starts its shell in a new session, so util-linux `setsid` is unnecessary. */
 export const FAKE_JOB_LAUNCH_SCRIPT = String.raw`set -eu
@@ -435,7 +477,7 @@ async function consumeCancel() {
 try {
   child = spawn(request.argv[0], request.argv.slice(1), {
     cwd, detached: true, shell: false, stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", HOME: workspace, LANG: "C.UTF-8", ...request.env },
+    env: { PATH: "/workspace/.sandboxd/toolchain/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", HOME: workspace, LANG: "C.UTF-8", ...request.env },
   });
   childDone = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
   await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });

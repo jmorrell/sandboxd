@@ -6,8 +6,10 @@ import {
   JOB_PROTOCOL_VERSION,
   JOB_RUNNER_PATH,
   JOB_RUNNER_TEXT,
+  JOB_TOOLCHAIN_ROOT,
   JOB_UNACKED_OUTPUT_BYTES,
   buildSmolJobLaunchArgv,
+  buildSmolToolchainBootstrapArgv,
   encodeJobRequest,
   jobDirectory,
   jobRequestPath,
@@ -114,9 +116,17 @@ describe.runIf(enabled && image !== undefined)("SmolLocalBackend on debian-mbp",
         timeoutMs: 10_000,
         maxUnackedOutputBytes: JOB_UNACKED_OUTPUT_BYTES,
       }));
-
+      const bootstrapped = await handle.run(
+        image!, buildSmolToolchainBootstrapArgv(image!), { timeoutSeconds: 120 },
+      );
+      expect(bootstrapped.exitCode).toBe(0);
+      const guestTools = await handle.exec([`${JOB_TOOLCHAIN_ROOT}/bin/node`, "--version"]);
+      expect(guestTools.exitCode).toBe(0);
       const launched = await handle.exec(buildSmolJobLaunchArgv(commandId), { timeoutSeconds: 12 });
-      expect(launched.exitCode).toBe(0);
+      expect(
+        launched.exitCode,
+        `tools=${new TextDecoder().decode(guestTools.stdout)}; stderr=${new TextDecoder().decode(launched.stderr)}; stdout=${new TextDecoder().decode(launched.stdout)}`,
+      ).toBe(0);
       expect(parseJobState(await handle.readFile(jobStatePath(commandId))).state).toBe("running");
 
       const started = Date.now();

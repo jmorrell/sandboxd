@@ -14,6 +14,7 @@ import {
   JOB_UNACKED_OUTPUT_BYTES,
   buildFakeJobLaunchArgv,
   buildSmolJobLaunchArgv,
+  buildSmolToolchainBootstrapArgv,
   encodeJobRequest,
   formatEventSequence,
   jobEventPath,
@@ -123,8 +124,8 @@ describe("managed job runner protocol", () => {
   });
 
   it("derives paths only from strict command ids and ordered sequences", () => {
-    expect(jobRequestPath(COMMAND_ID)).toBe(`/run/sandboxd/jobs/${COMMAND_ID}/request.json`);
-    expect(jobStatePath(COMMAND_ID)).toBe(`/run/sandboxd/jobs/${COMMAND_ID}/state.json`);
+    expect(jobRequestPath(COMMAND_ID)).toBe(`/workspace/.sandboxd/jobs/${COMMAND_ID}/request.json`);
+    expect(jobStatePath(COMMAND_ID)).toBe(`/workspace/.sandboxd/jobs/${COMMAND_ID}/state.json`);
     expect(jobEventPath(COMMAND_ID, 42).endsWith("/events/000000000042.bin")).toBe(true);
     expect(formatEventSequence(1)).toBe("000000000001");
     expect(() => jobRequestPath("../../escape")).toThrow();
@@ -141,6 +142,13 @@ describe("managed job runner protocol", () => {
     expect(fake.slice(0, 4)).toEqual(["/bin/sh", "-c", expect.any(String), "sandboxd-job-launch"]);
     expect(fake[2]).not.toContain(COMMAND_ID);
     expect(() => buildFakeJobLaunchArgv(COMMAND_ID, "node")).toThrow(/absolute/u);
+
+    const bootstrap = buildSmolToolchainBootstrapArgv("node:24-bookworm");
+    expect(bootstrap.slice(0, 4)).toEqual([
+      "/bin/sh", "-c", expect.any(String), "sandboxd-toolchain",
+    ]);
+    expect(bootstrap[2]).not.toContain("node:24-bookworm");
+    expect(bootstrap.at(-1)).toBe("node:24-bookworm");
   });
 
   it("is syntactically valid self-contained Node ESM", () => {

@@ -145,6 +145,9 @@ export interface MachineHandle {
    */
   exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult>;
 
+  /** Run a short control operation inside an OCI image (local target). */
+  run(image: string, argv: readonly string[], options?: ExecOptions): Promise<ExecResult>;
+
   /**
    * Run `argv` in the guest and hand back its raw stream (§3 F3/F5).
    *
