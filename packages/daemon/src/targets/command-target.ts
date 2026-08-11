@@ -1,0 +1,121 @@
+/**
+ * The command target's *semantics*, without the RPC. SPEC.md §6, §8.7.
+ *
+ * §6 declares `Command { inspect, events, cancel }`. Only `inspect` ships
+ * here: `events` needs the durable spool (§9.5) and `cancel` needs the
+ * signalling escalation (§9.4), both of which arrive with implementation-order
+ * step 5. They are absent rather than stubbed, for the reason given in
+ * `session-target.ts`.
+ *
+ * §8.7 applies to command refs exactly as it does to session refs: "write
+ * authority of **all** older session *and command* refs ends atomically with
+ * the generation bump ... `cancel` is a write." The generation is a property
+ * of the *session*, so a command target re-reads its session's live generation
+ * on every call.
+ */
+
+import type { CommandInfo, Permission } from "@sandboxd/protocol";
+import { createSandboxdError } from "@sandboxd/protocol";
+
+import { requireCommandRow, toCommandInfo } from "../commands/rows.js";
+import { failure } from "../errors.js";
+import { currentGeneration, requirePermission } from "../refs/permissions.js";
+import type { TargetContext } from "./session-target.js";
+
+/** Which permission each §6 `Command` method requires. */
+export const COMMAND_PERMISSIONS = Object.freeze({
+  inspect: "command.read",
+  events: "command.read",
+  /** §8.7: "`cancel` is a write." */
+  cancel: "command.cancel",
+} as const) satisfies Readonly<Record<string, Permission>>;
+
+export interface CommandTargetState {
+  readonly ownerId: string;
+  readonly sessionId: string;
+  readonly commandId: string;
+  readonly policy: readonly Permission[];
+  readonly refGeneration: number;
+}
+
+export class CommandTarget {
+  readonly #ctx: TargetContext;
+  readonly #state: CommandTargetState;
+
+  constructor(ctx: TargetContext, state: CommandTargetState) {
+    this.#ctx = ctx;
+    this.#state = state;
+  }
+
+  get commandId(): string {
+    return this.#state.commandId;
+  }
+
+  get sessionId(): string {
+    return this.#state.sessionId;
+  }
+
+  get ownerId(): string {
+    return this.#state.ownerId;
+  }
+
+  get policy(): readonly Permission[] {
+    return this.#state.policy;
+  }
+
+  get refGeneration(): number {
+    return this.#state.refGeneration;
+  }
+
+  /** The live generation of the owning session, re-read per call (§8.7). */
+  liveGeneration(): number {
+    const generation = currentGeneration(this.#ctx.journal, this.#state.sessionId);
+    if (generation === undefined) {
+      throw failure(createSandboxdError("invalid-reference"), {
+        internalReason: "session-row-missing",
+      });
+    }
+    return generation;
+  }
+
+  effectivePolicy(): Permission[] {
+    const live = this.liveGeneration();
+    return this.#state.policy.filter((permission) => {
+      try {
+        requirePermission({
+          policy: this.#state.policy,
+          refGeneration: this.#state.refGeneration,
+          currentGeneration: live,
+          permission,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  #require(permission: Permission): void {
+    requirePermission({
+      policy: this.#state.policy,
+      refGeneration: this.#state.refGeneration,
+      currentGeneration: this.liveGeneration(),
+      permission,
+    });
+  }
+
+  // ---- §6 Command --------------------------------------------------------
+
+  async inspect(): Promise<CommandInfo> {
+    this.#require(COMMAND_PERMISSIONS.inspect);
+    const row = requireCommandRow(this.#ctx.journal.db, this.#state.commandId);
+    // Defence in depth: the ref named this session, so the row must too
+    // (§6 [R1-2]). A mismatch means the journal moved under us.
+    if (row.session_id !== this.#state.sessionId) {
+      throw failure(createSandboxdError("invalid-reference"), {
+        internalReason: "command-session-mismatch",
+      });
+    }
+    return toCommandInfo(row);
+  }
+}

@@ -7,10 +7,26 @@
  * durability core: it owns the journal rows and the §12 policy, and delegates
  * atomicity, idempotency and fencing entirely to {@link runOperation}.
  *
+ * ## The capability-replay rule (§8.2 [R2-12], §8.7)
+ *
+ * `create` is capability-producing: its resolve transaction commits the
+ * sandbox row, the sturdy-ref row and the operation result together, and a
+ * replay mints a *fresh equivalent* ref in a new transaction. "Equivalent"
+ * means equivalent to **the ref the operation originally returned**, so the
+ * durable descriptor in `operations.result_json` records the policy and
+ * fencing generation that ref was minted with, and `materialize` mints from
+ * the descriptor — never from the live sandbox row. Otherwise replaying an old
+ * `operationId` after a fence advance would hand back a current-generation,
+ * write-capable ref, re-granting exactly the authority §8.7 says "ends
+ * atomically with the generation bump" and turning a caller-supplied id into
+ * authority, which §7 forbids.
+ *
+ * **The same rule governs `exec`'s `commandRef` when step 5 lands**: record
+ * the command ref's policy and generation in the exec descriptor and mint the
+ * replay ref from those, so a replayed exec cannot resurrect `command.cancel`
+ * (a write, per §8.7) after a fence bump.
+ *
  * Not here, by design:
- * - **Sturdy refs and names** — step 3. `create` returns a session *id*; the
- *   ref minting slots into the resolve transaction (fresh path) and
- *   `materialize` (replay path), which §8.2 [R2-12] already requires.
  * - **Commands** — step 5. §9.4's "cancel all running commands; wait <= 10 s
  *   for streams to settle" before `stop`/`destroy` is a documented no-op seam
  *   ({@link SandboxService.settleCommands}).
@@ -24,12 +40,15 @@ import type { ZodType } from "zod";
 import type {
   CreateSandboxRequest,
   DestroyResult,
+  Permission,
   SandboxInfo,
   SandboxState,
 } from "@sandboxd/protocol";
 import {
   CreateSandboxRequestSchema,
   DestroyResultSchema,
+  PERMISSIONS,
+  PermissionPolicySchema,
   SandboxInfoSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
@@ -44,11 +63,13 @@ import { NoopFaultInjector } from "../faults.js";
 import type { Journal } from "../journal/db.js";
 import { appendEvent } from "../journal/events.js";
 import type { JsonObject } from "../json.js";
+import { RandomNameSource, pickUniqueDisplayName } from "../naming/display-names.js";
 import { UnknownOutcomeError, runOperation } from "../operations/envelope.js";
 import type { OperationEnv } from "../operations/envelope.js";
+import { mintRef, revokeSessionRefs } from "../refs/sturdy-refs.js";
 import { SessionMutex } from "../sessions/mutex.js";
 import type { IdSource, NameSource } from "./naming.js";
-import { CryptoIdSource, SequentialNameSource, machineNameFor } from "./naming.js";
+import { CryptoIdSource, machineNameFor } from "./naming.js";
 import type { SandboxRow } from "./rows.js";
 import { loadSandboxRow, requireSandboxRow, toSandboxInfo } from "./rows.js";
 import { assertAdmissible } from "./state-machine.js";
@@ -72,13 +93,25 @@ export interface DestroyRequest extends LifecycleRequest {
 }
 
 /**
- * What `create` yields today. Step 3 adds `sessionRef`, step 4 adds the live
- * `SandboxSession` target, producing the protocol's `CreatedSandbox`.
+ * What `create` yields. Step 4 adds the live `SandboxSession` target, which
+ * completes the protocol's `CreatedSandbox` (§6).
  */
 export interface CreatedSandboxRecord {
   readonly sessionId: string;
+  /**
+   * §8.6 `sr_<base64url(32 bytes)>`. The bearer secret, returned exactly once;
+   * only its SHA-256 hash is journaled. On replay this is a **fresh
+   * equivalent** ref, not the original (§8.2 [R2-12]).
+   */
+  readonly sessionRef: string;
   readonly info: SandboxInfo;
 }
+
+/**
+ * §6: "milestone one issues full-permission session refs". The enforcement
+ * code (`refs/permissions.ts`) already handles narrower policies.
+ */
+export const FULL_SESSION_POLICY: readonly Permission[] = Object.freeze([...PERMISSIONS]);
 
 // --------------------------------------------------------------------------
 // The final-checkpoint seam (§8.5 [rev-4]; implemented in step 6)
@@ -138,8 +171,6 @@ export interface SandboxServiceDeps {
   readonly hostMemAvailableMb?: () => number;
 }
 
-const DISPLAY_NAME_ATTEMPTS = 32;
-
 function parseWith<T>(schema: ZodType<T>, value: unknown, internalReason: string): T {
   const result = schema.safeParse(value);
   if (!result.success) {
@@ -151,6 +182,38 @@ function parseWith<T>(schema: ZodType<T>, value: unknown, internalReason: string
 /** Round-trip through JSON so a wire object satisfies the journal's value model. */
 function asJson(value: unknown): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject;
+}
+
+/** What `create` persists to `operations.result_json` (never the ref string). */
+interface SessionRefDescriptor {
+  readonly sessionId: string;
+  readonly refPolicy: Permission[];
+  readonly refGeneration: number;
+}
+
+/**
+ * Read back a `create` descriptor, tolerating one written before this field
+ * set existed — recovery (§8.4 pass 3) resolves a `creating` operation with a
+ * bare `{ sessionId }`.
+ *
+ * The fallbacks are the conservative ones, not the convenient ones: the full
+ * milestone-one session policy (§6), and generation **1**, which is the
+ * generation every sandbox row is created at. A ref minted from the fallback
+ * is therefore stale the moment any fence has advanced, which is the safe
+ * direction to be wrong in.
+ */
+function readSessionDescriptor(record: unknown): SessionRefDescriptor {
+  const raw = (record ?? {}) as Record<string, unknown>;
+  const policy = PermissionPolicySchema.safeParse(raw["refPolicy"]);
+  const generation = raw["refGeneration"];
+  return {
+    sessionId: String(raw["sessionId"] ?? ""),
+    refPolicy: policy.success ? policy.data : [...FULL_SESSION_POLICY],
+    refGeneration:
+      typeof generation === "number" && Number.isInteger(generation) && generation >= 1
+        ? generation
+        : 1,
+  };
 }
 
 export class SandboxService {
@@ -176,7 +239,7 @@ export class SandboxService {
       mutex: deps.mutex ?? new SessionMutex(),
     };
     this.#ids = deps.ids ?? new CryptoIdSource();
-    this.#names = deps.names ?? new SequentialNameSource();
+    this.#names = deps.names ?? new RandomNameSource();
     this.#finalCheckpoint = deps.finalCheckpointPolicy ?? DISCARDING_FINAL_CHECKPOINT_POLICY;
     this.#hostMemAvailableMb =
       deps.hostMemAvailableMb ?? (() => Number.POSITIVE_INFINITY);
@@ -289,8 +352,29 @@ export class SandboxService {
           },
           now: ctx.now,
         });
+        // §8.2: "Capability-producing operations (`create`, `exec`) commit the
+        // resource row, the sturdy-ref row, and the operation result in one
+        // transaction." This is that transaction.
+        const refPolicy = [...FULL_SESSION_POLICY];
+        const refGeneration = 1;
+        const minted = mintRef(ctx.db, {
+          kind: "session",
+          sessionId,
+          ownerId,
+          policy: refPolicy,
+          fencingGeneration: refGeneration,
+          now: ctx.now,
+        });
         const info = toSandboxInfo(requireSandboxRow(ctx.db, sessionId));
-        return { record: { sessionId }, value: { sessionId, info } };
+        // The descriptor carries no ref string — §8.2 [R2-12] requires a
+        // replay to mint a *fresh equivalent* one, so persisting the secret
+        // would be both a leak and the wrong semantics. It does carry the
+        // authority that ref was minted with, which is what makes the replay
+        // equivalent rather than more powerful (see `materialize`).
+        return {
+          record: { sessionId, refPolicy, refGeneration },
+          value: { sessionId, sessionRef: minted.ref, info },
+        };
       },
       compensate: (ctx) => {
         // §8.5 "creating -> failed"; §8.4 pass 3 "release the port, mark failed".
@@ -309,11 +393,36 @@ export class SandboxService {
         });
       },
       materialize: (record, ctx) =>
-        // §8.2 [R2-12]: a fresh equivalent view, minted in a NEW transaction.
-        // Step 3 mints the fresh sturdy ref here too.
+        // §8.2 [R2-12]: "On replay after a lost response, the daemon **mints a
+        // fresh equivalent sturdy ref** in a new transaction and returns it
+        // with a fresh live handle; replay is semantically equivalent, not
+        // byte-identical."
+        //
+        // "Equivalent" is measured against the ref the operation *originally
+        // returned*, so the authority comes from the recorded descriptor — not
+        // from the live sandbox row. The fresh ref therefore deliberately
+        // carries the generation recorded at first execution: after a fence
+        // advance it is a *stale* ref, dynamically attenuated to read-only at
+        // every admit (§8.7). Minting at the live generation would let a
+        // caller-supplied `operationId` re-grant write authority that §8.7
+        // says "ends atomically with the generation bump", and would make an
+        // id into authority, which §7 forbids.
         ctx.journal.withTx((db) => {
-          const id = String((record as { sessionId?: unknown }).sessionId ?? "");
-          return { sessionId: id, info: toSandboxInfo(requireSandboxRow(db, id)) };
+          const descriptor = readSessionDescriptor(record);
+          const row = requireSandboxRow(db, descriptor.sessionId);
+          const minted = mintRef(db, {
+            kind: "session",
+            sessionId: descriptor.sessionId,
+            ownerId,
+            policy: descriptor.refPolicy,
+            fencingGeneration: descriptor.refGeneration,
+            now: ctx.clock.now(),
+          });
+          return {
+            sessionId: descriptor.sessionId,
+            sessionRef: minted.ref,
+            info: toSandboxInfo(row),
+          };
         }),
     });
 
@@ -369,23 +478,15 @@ export class SandboxService {
     }
 
     // §7: the display name is "unique in the journal, persisted before
-    // `Machine.create`".
-    let displayName = "";
-    for (let attempt = 0; attempt < DISPLAY_NAME_ATTEMPTS; attempt += 1) {
-      const candidate = this.#names.displayName();
-      const taken = db
-        .prepare(`SELECT 1 AS hit FROM sandboxes WHERE display_name = ? OR machine_name = ?`)
-        .get(candidate, machineNameFor(candidate));
-      if (taken === undefined) {
-        displayName = candidate;
-        break;
-      }
-    }
-    if (displayName === "") {
-      throw failure(createSandboxdError("backend-failure", { retryable: true }), {
-        internalReason: "display-name-exhausted",
-      });
-    }
+    // `Machine.create`". The uniqueness probe and the INSERT share this admit
+    // transaction, so the name cannot be taken in between (§8.3).
+    const displayName = pickUniqueDisplayName(
+      this.#names,
+      (candidate) =>
+        db
+          .prepare(`SELECT 1 AS hit FROM sandboxes WHERE display_name = ? OR machine_name = ?`)
+          .get(candidate, machineNameFor(candidate)) !== undefined,
+    );
 
     const sessionId = this.#ids.sandboxId();
     const machineName = machineNameFor(displayName);
@@ -620,6 +721,10 @@ export class SandboxService {
               WHERE session_id = ?`,
           )
           .run(ctx.now, request.sessionId);
+        // §8.6 [rev-1]: `revoked_at` is "set only when the sandbox reaches
+        // `destroyed` ...". Not at `destroying` — that window is closed by
+        // `assertAdmissible`, so a replay of this same destroy still resolves.
+        revokeSessionRefs(ctx.db, request.sessionId, ctx.now);
         if (hadPort) {
           appendEvent(ctx.db, {
             sessionId: request.sessionId,

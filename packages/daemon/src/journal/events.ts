@@ -29,6 +29,8 @@ export const DAEMON_EVENT_KINDS = [
   "sandbox-expired",
   "sandbox-destroyed",
   "sandbox-failed",
+  /** §8.7 [R1-3]: the dev CLI advanced a session's fencing generation. */
+  "fence-advanced",
   /** §8.5 [rev-4]: expiry's best-effort checkpoint could not be written. */
   "final-checkpoint-failed",
 

@@ -15,10 +15,12 @@
  * the expiry sweeper (§8.5).
  */
 
+export * from "./auth/grant.js";
 export * from "./backend/fake.js";
 export * from "./backend/types.js";
 export * from "./checkpoints/paths.js";
 export * from "./clock.js";
+export * from "./commands/rows.js";
 export * from "./config.js";
 export * from "./deadline.js";
 export * from "./errors.js";
@@ -28,12 +30,20 @@ export * from "./journal/db.js";
 export * from "./journal/events.js";
 export * from "./journal/params-hash.js";
 export * from "./journal/schema.js";
+export * from "./naming/adjectives.js";
+export * from "./naming/display-names.js";
+export * from "./naming/nouns.js";
 export * from "./operations/envelope.js";
 export * from "./operations/kinds.js";
 export * from "./operations/ledger.js";
 export * from "./recovery/reconcile.js";
+export * from "./refs/permissions.js";
+export * from "./refs/sturdy-refs.js";
 export * from "./sandboxes/naming.js";
 export * from "./sandboxes/rows.js";
 export * from "./sandboxes/service.js";
 export * from "./sandboxes/state-machine.js";
 export * from "./sessions/mutex.js";
+export * from "./targets/command-target.js";
+export * from "./targets/restore.js";
+export * from "./targets/session-target.js";

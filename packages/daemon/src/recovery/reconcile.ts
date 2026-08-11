@@ -49,6 +49,7 @@ import { NoopFaultInjector } from "../faults.js";
 import type { Journal } from "../journal/db.js";
 import { appendEvent } from "../journal/events.js";
 import { DAY_MS, pruneOperations } from "../operations/ledger.js";
+import { revokeExpiredRefs, revokeSessionRefs } from "../refs/sturdy-refs.js";
 import type { SandboxRow } from "../sandboxes/rows.js";
 import { TRANSITIONAL_SANDBOX_STATES } from "../sandboxes/state-machine.js";
 
@@ -568,6 +569,8 @@ export class Reconciler {
             SET state = 'destroyed', destroyed_at = ?, preview_host_port = NULL
           WHERE session_id = ?`,
       ).run(now, row.session_id);
+      // §8.6 [rev-1]: refs are fully invalidated once the sandbox is destroyed.
+      revokeSessionRefs(db, row.session_id, now);
       this.#resolveHoldingOperations(db, row, "succeeded", now);
       appendEvent(db, {
         sessionId: row.session_id,
@@ -684,6 +687,7 @@ export class Reconciler {
                 SET state = 'destroyed', destroyed_at = ?, preview_host_port = NULL
               WHERE session_id = ?`,
           ).run(finished, row.session_id);
+          revokeSessionRefs(db, row.session_id, finished);
           appendEvent(db, {
             sessionId: row.session_id,
             kind: "sandbox-destroyed",
@@ -813,14 +817,7 @@ export class Reconciler {
     // "revoke expired refs"
     const revokedAt = this.#clock.now();
     report.gc.refsRevoked = this.#journal.withTx((db) => {
-      const changes = Number(
-        db
-          .prepare(
-            `UPDATE sturdy_refs SET revoked_at = ?
-              WHERE revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
-          )
-          .run(revokedAt, revokedAt).changes,
-      );
+      const changes = revokeExpiredRefs(db, revokedAt);
       if (changes > 0) {
         appendEvent(db, {
           sessionId: null,
