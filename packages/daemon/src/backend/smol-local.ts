@@ -114,6 +114,19 @@ export class SmolLocalBackend implements SandboxBackend {
     }
   }
 
+  async readFile(machineName: string, path: string): Promise<Uint8Array> {
+    return new Uint8Array(await (await this.#machine(machineName)).readFile(path));
+  }
+
+  async writeFile(
+    machineName: string,
+    path: string,
+    data: Uint8Array,
+    mode?: number,
+  ): Promise<void> {
+    await (await this.#machine(machineName)).writeFile(path, data, mode);
+  }
+
   async execStream(
     machineName: string,
     argv: readonly string[],
@@ -194,6 +207,14 @@ class SmolMachineHandle implements MachineHandle {
 
   deleteMachine(): Promise<void> {
     return this.backend.deleteMachine(this.machineName);
+  }
+
+  readFile(path: string): Promise<Uint8Array> {
+    return this.backend.readFile(this.machineName, path);
+  }
+
+  writeFile(path: string, data: Uint8Array, mode?: number): Promise<void> {
+    return this.backend.writeFile(this.machineName, path, data, mode);
   }
 
   execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {

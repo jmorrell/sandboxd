@@ -87,6 +87,30 @@ describe("machine lifecycle", () => {
     expect(await backend.probeMachine("sbx-a")).toBe("running");
   });
 
+  it("reads and writes guest files across stop/connect", async () => {
+    const backend = new FakeBackend({ host: newHost() });
+    const handle = await backend.createMachine(spec("sbx-a"));
+    await handle.writeFile("/run/sbx/archive.tar", new TextEncoder().encode("archive"));
+    expect(new TextDecoder().decode(await handle.readFile("/run/sbx/archive.tar"))).toBe("archive");
+
+    await handle.stop();
+    const reconnected = await backend.connectMachine("sbx-a");
+    expect(new TextDecoder().decode(await reconnected!.readFile("/run/sbx/archive.tar"))).toBe(
+      "archive",
+    );
+  });
+
+  it("does not let guest file I/O escape the machine root", async () => {
+    const backend = new FakeBackend({ host: newHost() });
+    const handle = await backend.createMachine(spec("sbx-a"));
+    await expect(handle.readFile("/../../etc/passwd")).rejects.toThrow(
+      "guest path escapes machine root",
+    );
+    await expect(handle.writeFile("relative", new Uint8Array())).rejects.toThrow(
+      "guest path must be absolute",
+    );
+  });
+
   it("machineHandle does not start the machine", async () => {
     const backend = new FakeBackend({ host: newHost() });
     const handle = await backend.createMachine(spec("sbx-a"));

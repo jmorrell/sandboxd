@@ -33,9 +33,10 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import { writeFileAtomicSync } from "../journal/db.js";
 import type {
@@ -164,6 +165,8 @@ export interface FakeBackendFailures {
   deleteMachine?: FakeFailureMode;
   /** §9.2: the launch itself fails or never returns a stream. */
   execStream?: FakeFailureMode;
+  readFile?: FakeFailureMode;
+  writeFile?: FakeFailureMode;
 }
 
 export type FakeFailureOperation = keyof FakeBackendFailures;
@@ -202,6 +205,14 @@ class FakeMachineHandle implements MachineHandle {
 
   deleteMachine(): Promise<void> {
     return this.#backend.deleteMachine(this.machineName);
+  }
+
+  readFile(path: string): Promise<Uint8Array> {
+    return this.#backend.readFile(this.machineName, path);
+  }
+
+  writeFile(path: string, data: Uint8Array, mode?: number): Promise<void> {
+    return this.#backend.writeFile(this.machineName, path, data, mode);
   }
 
   execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {
@@ -318,6 +329,23 @@ export class FakeBackend implements SandboxBackend {
     this.#running.delete(machineName);
     // §8.5: idempotent, including on missing machines.
     rmSync(this.host.diskPath(machineName), { recursive: true, force: true });
+  }
+
+  async readFile(machineName: string, path: string): Promise<Uint8Array> {
+    const injected = this.#guard<Uint8Array>("readFile");
+    if (injected !== undefined) return injected;
+    return new Uint8Array(readFileSync(guestToHost(this.host.diskPath(machineName), path)));
+  }
+
+  async writeFile(
+    machineName: string,
+    path: string,
+    data: Uint8Array,
+    mode = 0o600,
+  ): Promise<void> {
+    const injected = this.#guard<void>("writeFile");
+    if (injected !== undefined) return injected;
+    writeFileSync(guestToHost(this.host.diskPath(machineName), path), data, { mode });
   }
 
   // ---- exec (§9) ---------------------------------------------------------
@@ -467,8 +495,13 @@ export class FakeBackend implements SandboxBackend {
 
 /** Resolve a guest-absolute path inside a machine's disk directory. */
 function guestToHost(root: string, guestPath: string): string {
-  const normalized = guestPath.startsWith("/") ? guestPath.slice(1) : guestPath;
-  return join(root, normalized);
+  if (!guestPath.startsWith("/")) throw new Error("guest path must be absolute");
+  const target = resolve(root, `.${guestPath}`);
+  const fromRoot = relative(root, target);
+  if (fromRoot === "" || fromRoot.startsWith("..") || fromRoot.startsWith("/")) {
+    throw new Error("guest path escapes machine root");
+  }
+  return target;
 }
 
 /**

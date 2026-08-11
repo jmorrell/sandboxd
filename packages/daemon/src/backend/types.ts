@@ -21,10 +21,9 @@
  *   `ports` on {@link MachineSpec} and nowhere else.
  * - **F9** the caller chooses the machine name (`sbx-<displayName>`, §7).
  *
- * ## Deliberately absent (seams for later steps)
- *
- * Workspace transfer (§10) is **not** on this interface yet; it arrives with
- * implementation-order step 6.
+ * Workspace archive bytes cross this boundary through `readFile` and
+ * `writeFile`. Archive validation and generation switching remain daemon
+ * policy, not backend behavior.
  */
 
 /** §11/§F8: a loopback port mapping fixed at machine creation. */
@@ -123,6 +122,11 @@ export interface MachineHandle {
   stop(): Promise<void>;
   /** §8.5: removes the machine and its disk. Idempotent. */
   deleteMachine(): Promise<void>;
+
+  /** Read one guest file without exposing a backend host path. */
+  readFile(path: string): Promise<Uint8Array>;
+  /** Write one guest file without exposing a backend host path. */
+  writeFile(path: string, data: Uint8Array, mode?: number): Promise<void>;
 
   /**
    * Run `argv` in the guest and hand back its raw stream (§3 F3/F5).
