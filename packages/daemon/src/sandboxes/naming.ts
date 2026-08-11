@@ -24,6 +24,8 @@ const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 export interface IdSource {
   /** e.g. `sandboxId()` → `sbx_<26 base32 chars>`. */
   sandboxId(): string;
+  /** `cmd_<26 base32 chars>` (§7). */
+  commandId(): string;
 }
 
 /** Mints display names (§7). */
@@ -47,6 +49,10 @@ export class CryptoIdSource implements IdSource {
   sandboxId(): string {
     return `sbx_${randomBase32(ID_SUFFIX_LENGTH)}`;
   }
+
+  commandId(): string {
+    return `cmd_${randomBase32(ID_SUFFIX_LENGTH)}`;
+  }
 }
 
 /** Deterministic id source for tests. */
@@ -62,6 +68,17 @@ export class SequentialIdSource implements IdSource {
       remaining >>>= 5;
     }
     return `sbx_${suffix}`;
+  }
+
+  commandId(): string {
+    this.#next += 1;
+    let remaining = this.#next;
+    let suffix = "";
+    for (let index = 0; index < ID_SUFFIX_LENGTH; index += 1) {
+      suffix = `${BASE32_ALPHABET[remaining & 31] ?? "a"}${suffix}`;
+      remaining >>>= 5;
+    }
+    return `cmd_${suffix}`;
   }
 }
 

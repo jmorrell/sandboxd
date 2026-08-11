@@ -24,6 +24,8 @@
  * its disk intact, which is precisely what recovery (§8.4) must cope with.
  */
 
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -38,6 +40,10 @@ import { join } from "node:path";
 import { writeFileAtomicSync } from "../journal/db.js";
 import type {
   DiskRecord,
+  ExecOptions,
+  ExecStream,
+  ExecStreamEvent,
+  ExecStreamOutcome,
   MachineHandle,
   MachineProbe,
   MachineRecord,
@@ -49,6 +55,13 @@ import type {
 
 const DISKS_DIRNAME = "disks";
 const META_FILENAME = "machine.json";
+const BOOT_ID_FILENAME = "boot-id";
+
+/**
+ * The guest directories the fake materializes inside each machine's disk, so
+ * a guest-absolute path resolves to a real host path.
+ */
+const GUEST_DIRS = ["workspace", "run/sbx", "ws"] as const;
 
 interface MachineMeta {
   readonly machineName: string;
@@ -97,6 +110,34 @@ export class FakeHost {
     return JSON.parse(readFileSync(file, "utf8")) as MachineMeta;
   }
 
+  /**
+   * §9.2's `bootId`: a value that changes on every boot, so a pidfile written
+   * before a stop/start can never be mistaken for a live one (§9.4's "bounded
+   * decimal pgid + **matching bootId**").
+   *
+   * On a real guest this is `/proc/sys/kernel/random/boot_id`; the fake has no
+   * kernel of its own, so it fabricates one per boot and stores it on the
+   * disk, where the shim can read it and a restart can rotate it.
+   */
+  rotateBootId(machineName: string): string {
+    const bootId = randomUUID();
+    writeFileAtomicSync(join(this.diskPath(machineName), BOOT_ID_FILENAME), bootId);
+    return bootId;
+  }
+
+  readBootId(machineName: string): string | null {
+    const file = join(this.diskPath(machineName), BOOT_ID_FILENAME);
+    if (!existsSync(file)) return null;
+    return readFileSync(file, "utf8").trim();
+  }
+
+  /** Materialize the guest directory skeleton inside a machine's disk. */
+  ensureGuestDirs(machineName: string): void {
+    for (const dir of GUEST_DIRS) {
+      mkdirSync(join(this.diskPath(machineName), dir), { recursive: true, mode: 0o700 });
+    }
+  }
+
   dispose(): void {
     rmSync(this.root, { recursive: true, force: true });
   }
@@ -121,6 +162,8 @@ export interface FakeBackendFailures {
   probeMachine?: FakeFailureMode;
   stop?: FakeFailureMode;
   deleteMachine?: FakeFailureMode;
+  /** §9.2: the launch itself fails or never returns a stream. */
+  execStream?: FakeFailureMode;
 }
 
 export type FakeFailureOperation = keyof FakeBackendFailures;
@@ -160,6 +203,10 @@ class FakeMachineHandle implements MachineHandle {
   deleteMachine(): Promise<void> {
     return this.#backend.deleteMachine(this.machineName);
   }
+
+  execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {
+    return this.#backend.execStream(this.machineName, argv, options);
+  }
 }
 
 export class FakeBackend implements SandboxBackend {
@@ -170,6 +217,9 @@ export class FakeBackend implements SandboxBackend {
   /** Volatile: guests never survive a daemon restart (§3 F1/F2). */
   readonly #running = new Set<string>();
   readonly #failures: FakeBackendFailures;
+  #holdStreams = false;
+  readonly #spawned = new Set<number>();
+  readonly #heldReleases = new Set<() => void>();
 
   constructor(options: FakeBackendOptions) {
     this.host = options.host;
@@ -220,6 +270,8 @@ export class FakeBackend implements SandboxBackend {
       ports: [...spec.ports],
     };
     writeFileAtomicSync(join(disk, META_FILENAME), JSON.stringify(meta));
+    this.host.ensureGuestDirs(spec.machineName);
+    this.host.rotateBootId(spec.machineName);
     this.#running.add(spec.machineName);
     return new FakeMachineHandle(this, spec.machineName);
   }
@@ -230,6 +282,12 @@ export class FakeBackend implements SandboxBackend {
     if (injected !== undefined) return injected;
 
     if (!existsSync(this.host.diskPath(machineName))) return null;
+    // Connecting restarts the machine (F1), which is a boot: §9.4's pidfile
+    // check must not accept a pgid recorded before it.
+    if (!this.#running.has(machineName)) {
+      this.host.ensureGuestDirs(machineName);
+      this.host.rotateBootId(machineName);
+    }
     this.#running.add(machineName);
     return new FakeMachineHandle(this, machineName);
   }
@@ -260,6 +318,111 @@ export class FakeBackend implements SandboxBackend {
     this.#running.delete(machineName);
     // §8.5: idempotent, including on missing machines.
     rmSync(this.host.diskPath(machineName), { recursive: true, force: true });
+  }
+
+  // ---- exec (§9) ---------------------------------------------------------
+
+  /**
+   * The fake's "guest" filesystem root: the machine's disk directory. A
+   * guest-absolute `/workspace/x` resolves to `<disk>/workspace/x`.
+   */
+  guestPathPrefix(machineName: string): string {
+    return this.host.diskPath(machineName);
+  }
+
+  async bootId(machineName: string): Promise<string | null> {
+    return this.host.readBootId(machineName);
+  }
+
+  /**
+   * Hold every subsequent stream open after its process dies.
+   *
+   * This is the §9.4/§8.5 "unkillable stream" seam: "If signaling fails or the
+   * stream survives SIGKILL, the command stays `cancel_requested` — the spec
+   * deliberately claims **no** stronger mechanism". A real guest can reach
+   * that state through SDK-internal state (A1 spike #3); the fake reaches it
+   * on demand so the honest-failure paths are testable. Test-only.
+   *
+   * Signalling execs (`/bin/kill`) are exempt: the hold models one stuck
+   * command, not a guest that cannot run anything.
+   */
+  setStreamSettleHold(hold: boolean): void {
+    this.#holdStreams = hold;
+    if (hold) return;
+    // Releasing the hold settles anything that already closed while held —
+    // otherwise the seam would be permanent rather than a state a daemon can
+    // observe and then move past (§9.4's second stop escalates and succeeds).
+    const pending = [...this.#heldReleases];
+    this.#heldReleases.clear();
+    for (const release of pending) release();
+  }
+
+  /**
+   * Run a real host child process as this machine's "guest".
+   *
+   * **The fake's guest is an unsandboxed host process. Tests only.** §12's
+   * "project code never executes on the host" is a statement about real
+   * backends; nothing here isolates anything, and `FakeBackend` must never be
+   * selected outside the test suite. What it buys is that §9.2's shim, §9.4's
+   * SIGTERM→SIGKILL escalation and §9.3's "closed without an exit" case are
+   * exercised against a real kernel rather than a simulation of one.
+   */
+  async execStream(
+    machineName: string,
+    argv: readonly string[],
+    options: ExecOptions = {},
+  ): Promise<ExecStream> {
+    const injected = this.#guard<ExecStream>("execStream");
+    if (injected !== undefined) return injected;
+    if (!existsSync(this.host.diskPath(machineName))) {
+      throw new FakeBackendError("execStream");
+    }
+    if (argv.length === 0) throw new FakeBackendError("execStream");
+
+    const root = this.guestPathPrefix(machineName);
+    const cwd = options.cwd === undefined ? join(root, "workspace") : guestToHost(root, options.cwd);
+    mkdirSync(cwd, { recursive: true, mode: 0o700 });
+
+    const child = spawn(argv[0]!, [...argv.slice(1)], {
+      cwd,
+      // A minimal, daemon-owned base environment (§9.2). §9.1's denylist has
+      // already rejected the names that could subvert the shim.
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: root, ...(options.env ?? {}) },
+      // §3 F3 / §9.2: the process must lead its own process group so the
+      // shim's `$$` is a signalable pgid.
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    if (child.pid !== undefined) this.#spawned.add(child.pid);
+    // The hold models a guest whose *command* stream will not settle (§9.4).
+    // The daemon's own signalling exec must still work, or the seam would be
+    // simulating a broken exec facility rather than an unkillable command.
+    const isUtility = argv[0] === "/bin/kill";
+    return makeChildStream(
+      child,
+      () => this.#holdStreams && !isUtility,
+      (release) => this.#heldReleases.add(release),
+    );
+  }
+
+  /**
+   * SIGKILL every process group this backend has ever spawned.
+   *
+   * Test hygiene, not a spec behaviour: the fake's "guest" processes are real
+   * host processes in real process groups (that is the point — §9.4's
+   * escalation is exercised against a real kernel), so a test that ends while
+   * one is looping would leak it. Never called by daemon code.
+   */
+  reapAll(): void {
+    for (const pid of this.#spawned) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    this.#spawned.clear();
   }
 
   // ---- inspection hooks (§5) ---------------------------------------------
@@ -296,4 +459,104 @@ export class FakeBackend implements SandboxBackend {
     }
     return records;
   }
+}
+
+// --------------------------------------------------------------------------
+// Child-process plumbing
+// --------------------------------------------------------------------------
+
+/** Resolve a guest-absolute path inside a machine's disk directory. */
+function guestToHost(root: string, guestPath: string): string {
+  const normalized = guestPath.startsWith("/") ? guestPath.slice(1) : guestPath;
+  return join(root, normalized);
+}
+
+/**
+ * Adapt a Node child process to {@link ExecStream}.
+ *
+ * The event queue is unbounded here on purpose: §9.5's bounds belong to the
+ * daemon's spool and its per-subscriber queues, and a backend that silently
+ * dropped output would make "no gap, no duplicate" unachievable above it.
+ */
+function makeChildStream(
+  child: import("node:child_process").ChildProcessByStdio<null, import("node:stream").Readable, import("node:stream").Readable>,
+  holdOpen: () => boolean,
+  onHeld: (release: () => void) => void,
+): ExecStream {
+  const pending: ExecStreamEvent[] = [];
+  let notify: (() => void) | null = null;
+  let closed = false;
+  let settleOutcome: ExecStreamOutcome | null = null;
+  let resolveSettled!: (outcome: ExecStreamOutcome) => void;
+  const settled = new Promise<ExecStreamOutcome>((resolve) => {
+    resolveSettled = resolve;
+  });
+
+  const push = (event: ExecStreamEvent): void => {
+    pending.push(event);
+    notify?.();
+  };
+
+  child.stdout.on("data", (chunk: Buffer) => push({ kind: "stdout", data: new Uint8Array(chunk) }));
+  child.stderr.on("data", (chunk: Buffer) => push({ kind: "stderr", data: new Uint8Array(chunk) }));
+
+  const settle = (exitCode: number | null): void => {
+    if (settleOutcome !== null) return;
+    closed = true;
+    settleOutcome = { exitCode };
+    resolveSettled(settleOutcome);
+    notify?.();
+  };
+
+  child.on("close", (code: number | null) => {
+    // §9.3: an exit event exists only when an exit was *observed*. A process
+    // killed by a signal closes its stream without one, which is exactly the
+    // §9.4 cancellation path.
+    const exitCode = code === null ? null : clampExitCode(code);
+    if (exitCode !== null) push({ kind: "exit", exitCode });
+    if (holdOpen()) {
+      // §9.4 unkillable-stream seam: defer, but stay releasable.
+      onHeld(() => settle(exitCode));
+      return;
+    }
+    settle(exitCode);
+  });
+
+  child.on("error", () => {
+    if (holdOpen()) {
+      onHeld(() => settle(null));
+      return;
+    }
+    settle(null);
+  });
+
+  const events: AsyncIterable<ExecStreamEvent> = {
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        while (pending.length > 0) yield pending.shift()!;
+        if (closed) return;
+        await new Promise<void>((resolve) => {
+          notify = () => {
+            notify = null;
+            resolve();
+          };
+        });
+      }
+    },
+  };
+
+  return {
+    events,
+    settled,
+    close(): void {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      settle(null);
+    },
+  };
+}
+
+/** §6.3 bounds `exitCode` to 0–255; POSIX wait statuses already are. */
+function clampExitCode(code: number): number {
+  return Math.max(0, Math.min(255, Math.trunc(code)));
 }

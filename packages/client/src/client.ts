@@ -17,8 +17,7 @@
  * ## Typed surface
  *
  * The interfaces below mirror *what the daemon actually serves today*, not the
- * full §6 surface: `exec`, workspace transfer, `preview`, `events` and
- * `cancel` land with implementation-order steps 5–7. Typing them now would let
+ * full §6 surface: workspace transfer and `preview` land with steps 6–7. Typing them now would let
  * a caller compile against a method that is guaranteed to fail at runtime,
  * which is the "approximated with weaker semantics" failure §3.1 [TL-1] warns
  * about. `capabilities()` is how a caller discovers the difference (§6.4).
@@ -30,10 +29,12 @@ import { WebSocket as NodeWebSocket } from "ws";
 
 import type {
   BackendCapabilities,
+  CommandEvent,
   CommandInfo,
   CreateSandboxRequest,
   DestroyResult,
   DestroySandboxRequest,
+  ExecRequest,
   SandboxInfo,
   SandboxdError,
 } from "@sandboxd/protocol";
@@ -50,10 +51,22 @@ import { newWebSocketRpcSession } from "capnweb";
 
 export interface ClientCommand {
   inspect(): Promise<CommandInfo>;
+  /** §6: `events({ after })`. Cap'n Web streams this with flow control. */
+  events(options: { after: number }): Promise<ReadableStream<CommandEvent>>;
+  /** §6, §9.4. §8.7 makes this a write, so a stale ref is `fenced`. */
+  cancel(operationId: string): Promise<CommandInfo>;
+}
+
+export interface ClientCreatedCommand {
+  command: ClientCommand;
+  commandRef: string;
+  info: CommandInfo;
 }
 
 export interface ClientSession {
   inspect(): Promise<SandboxInfo>;
+  /** §6: `exec(req: ExecRequest)`. §9.1's bounds are the schema's. */
+  exec(request: ExecRequest): Promise<ClientCreatedCommand>;
   stop(operationId: string): Promise<SandboxInfo>;
   start(operationId: string): Promise<SandboxInfo>;
   destroy(request: DestroySandboxRequest): Promise<DestroyResult>;

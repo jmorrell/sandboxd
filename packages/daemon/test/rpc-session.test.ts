@@ -124,7 +124,11 @@ describe("capabilities (§6.4)", () => {
       vmSnapshot: false,
       fork: false,
     });
-    expect(capabilities.process.exec).toBe(false);
+    expect(capabilities.process.exec).toBe(true);
+    expect(capabilities.process.streamingOutput).toBe(true);
+    expect(capabilities.process.outputReplay).toBe(true);
+    expect(capabilities.process.signals).toBe(true);
+    expect(capabilities.process.stdin).toBe(false);
     expect(capabilities.process.pty).toBe(false);
     expect(capabilities.process.survivesDaemonRestart).toBe(false);
     expect(capabilities.workspace.archiveTransfer).toBe(false);
@@ -203,15 +207,19 @@ describe("session lifecycle over the wire (§6)", () => {
     ).toBe("invalid-argument");
   });
 
-  it("does not serve exec or workspace methods yet (§3.1, §6.4)", async () => {
+  it("does not serve workspace or preview methods yet (§3.1, §6.4)", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
     const session = created.session as unknown as Record<string, () => Promise<unknown>>;
 
-    for (const method of ["exec", "putWorkspace", "getWorkspace", "checkpointWorkspace", "preview"]) {
+    // §6.4 reports these as `false`; calling them is an opaque backend
+    // failure, never a silently weaker approximation (§3.1 [TL-1]).
+    for (const method of ["putWorkspace", "getWorkspace", "checkpointWorkspace", "preview"]) {
       expect(await codeOf(session[method]!()), method).toBe("backend-failure");
     }
+    // `exec` *is* served now (step 5a), so it validates its argument instead.
+    expect(await codeOf(session["exec"]!())).toBe("invalid-argument");
     // And the sandbox is untouched by the attempts.
     expect((await created.session.inspect()).state).toBe("ready");
   });

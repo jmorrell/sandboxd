@@ -28,14 +28,18 @@ import { RpcTarget } from "capnweb";
 
 import type {
   BackendCapabilities,
+  CommandEvent,
   CommandInfo,
   DestroyResult,
+  ExecRequest,
   SandboxInfo,
 } from "@sandboxd/protocol";
 import {
+  CommandEventsOptionsSchema,
   CommandIdSchema,
   CreateSandboxRequestSchema,
   DestroySandboxRequestSchema,
+  ExecRequestSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -43,12 +47,14 @@ import { authenticateGrant } from "../auth/grant.js";
 import type { Clock } from "../clock.js";
 import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
+import type { CommandService } from "../commands/service.js";
 import type { SandboxService } from "../sandboxes/service.js";
 import type { CommandTarget } from "../targets/command-target.js";
+import type { RestoreDeps } from "../targets/restore.js";
 import { restoreTarget } from "../targets/restore.js";
 import type { SessionTarget } from "../targets/session-target.js";
 import type { CallLimiter } from "./call-limiter.js";
-import { SandboxdRpcError, guard } from "./wire-errors.js";
+import { SandboxdRpcError, guard, toRpcError } from "./wire-errors.js";
 
 // --------------------------------------------------------------------------
 // Shared context
@@ -69,6 +75,7 @@ export interface RpcConnectionState {
 export interface RpcContext {
   readonly journal: Journal;
   readonly service: SandboxService;
+  readonly commands: CommandService;
   readonly clock: Clock;
   readonly capabilities: BackendCapabilities;
   /** The expected dev grant (§12). Never logged, never returned. */
@@ -244,7 +251,7 @@ export class SandboxControlTarget extends RpcTarget {
   restore(ref: unknown): Promise<RestoredTargetResponse> {
     return guard(this.#connection.calls, () => {
       const restored = restoreTarget(
-        { journal: this.#ctx.journal, service: this.#ctx.service, now: this.#ctx.clock.now() },
+        targetContext(this.#ctx),
         ref,
         this.#ownerId,
       );
@@ -257,7 +264,7 @@ export class SandboxControlTarget extends RpcTarget {
       }
       return {
         kind: "command" as const,
-        command: new CommandRpcTarget(this.#connection, restored.command),
+        command: new CommandRpcTarget(this.#ctx, this.#connection, restored.command),
         info: restored.info,
       };
     });
@@ -277,12 +284,17 @@ export class SandboxControlTarget extends RpcTarget {
  * otherwise the two would disagree about what the caller may do. Restoring the
  * ref the daemon just minted is the way to guarantee they cannot diverge.
  */
+function targetContext(ctx: RpcContext): RestoreDeps {
+  return {
+    journal: ctx.journal,
+    service: ctx.service,
+    commands: ctx.commands,
+    now: ctx.clock.now(),
+  };
+}
+
 function sessionTargetFor(ctx: RpcContext, sessionRef: string, ownerId: string): SessionTarget {
-  const restored = restoreTarget(
-    { journal: ctx.journal, service: ctx.service, now: ctx.clock.now() },
-    sessionRef,
-    ownerId,
-  );
+  const restored = restoreTarget(targetContext(ctx), sessionRef, ownerId);
   /* c8 ignore next 3 -- a session ref cannot restore to a command target */
   if (restored.kind !== "session") {
     throw new SandboxdRpcError(createSandboxdError("backend-failure"));
@@ -338,9 +350,30 @@ export class SessionRpcTarget extends RpcTarget {
   command(commandId: unknown): Promise<CommandRpcTarget> {
     return guard(this.#connection.calls, async () => {
       const id = validate<string>(CommandIdSchema, commandId, "command-id-invalid");
-      return new CommandRpcTarget(this.#connection, await this.#target.command(id));
+      return new CommandRpcTarget(this.#ctx, this.#connection, await this.#target.command(id));
     });
   }
+
+  /** §6: `exec(req: ExecRequest)` → `CreatedCommand`. Requires `exec` (§6). */
+  exec(request: unknown): Promise<CreatedCommandResponse> {
+    return guard(this.#connection.calls, async () => {
+      const req = validate<ExecRequest>(ExecRequestSchema, request, "exec-request-invalid");
+      const created = await this.#target.exec(req);
+      const command = await this.#target.command(created.commandId);
+      return {
+        command: new CommandRpcTarget(this.#ctx, this.#connection, command),
+        commandRef: created.commandRef,
+        info: created.info,
+      };
+    });
+  }
+}
+
+/** §6: `CreatedCommand { command, commandRef, info }`. */
+export interface CreatedCommandResponse {
+  readonly command: CommandRpcTarget;
+  readonly commandRef: string;
+  readonly info: CommandInfo;
 }
 
 /** Operation ids are caller-supplied and bounded by §7; validate before use. */
@@ -360,11 +393,13 @@ function asOperationId(value: unknown): string {
 // --------------------------------------------------------------------------
 
 export class CommandRpcTarget extends RpcTarget {
+  readonly #ctx: RpcContext;
   readonly #connection: RpcConnectionState;
   readonly #target: CommandTarget;
 
-  constructor(connection: RpcConnectionState, target: CommandTarget) {
+  constructor(ctx: RpcContext, connection: RpcConnectionState, target: CommandTarget) {
     super();
+    this.#ctx = ctx;
     this.#connection = connection;
     this.#target = target;
   }
@@ -372,4 +407,88 @@ export class CommandRpcTarget extends RpcTarget {
   inspect(): Promise<CommandInfo> {
     return guard(this.#connection.calls, () => this.#target.inspect());
   }
+
+  /**
+   * §6: `events(opts: { after: number })`.
+   *
+   * Cap'n Web serializes `ReadableStream` with automatic flow control, so the
+   * §9.5 subscriber queue and the transport's backpressure are complementary
+   * rather than redundant: the queue bounds what the daemon buffers for a
+   * subscriber that stops reading, and `subscriber-lagged` is what a caller
+   * sees when it does.
+   *
+   * §6.2: "Event streams idle-time-out after 10 min (resumable by cursor)".
+   */
+  events(options: unknown): Promise<ReadableStream<CommandEvent>> {
+    return guard(this.#connection.calls, async () => {
+      const opts = validate<{ after: number }>(
+        CommandEventsOptionsSchema,
+        options,
+        "events-options-invalid",
+      );
+      const subscription = await this.#target.events(opts.after);
+      return toReadableStream(subscription, this.#ctx);
+    });
+  }
+
+  /** §6, §9.4. `cancel` is a write (§8.7), so a stale ref is `fenced`. */
+  cancel(operationId: unknown): Promise<CommandInfo> {
+    return guard(this.#connection.calls, () =>
+      this.#target.cancel(asOperationId(operationId)),
+    );
+  }
 }
+
+/**
+ * Bridge a §9.5 subscription onto a `ReadableStream`, with §6.2's 10-minute
+ * idle timeout on the injected `Clock`.
+ *
+ * Idling out is not data loss: §9.5 makes every event durable and
+ * `events({ after })` resumable from any retained cursor, so a client that
+ * goes quiet reconnects where it left off rather than holding a daemon
+ * subscriber open indefinitely.
+ */
+function toReadableStream(
+  subscription: { events: AsyncIterable<CommandEvent>; cancel(): void },
+  ctx: RpcContext,
+): ReadableStream<CommandEvent> {
+  const iterator = subscription.events[Symbol.asyncIterator]();
+  let idleTimer: ReturnType<Clock["setTimer"]> | null = null;
+  let idledOut = false;
+
+  const armIdle = (): void => {
+    if (idleTimer !== null) ctx.clock.clearTimer(idleTimer);
+    idleTimer = ctx.clock.setTimer(EVENT_STREAM_IDLE_TIMEOUT_MS, () => {
+      idledOut = true;
+      subscription.cancel();
+    });
+  };
+
+  return new ReadableStream<CommandEvent>({
+    start: () => {
+      armIdle();
+    },
+    async pull(controller) {
+      try {
+        const next = await iterator.next();
+        if (next.done === true || idledOut) {
+          if (idleTimer !== null) ctx.clock.clearTimer(idleTimer);
+          controller.close();
+          return;
+        }
+        armIdle();
+        controller.enqueue(next.value);
+      } catch (thrown) {
+        if (idleTimer !== null) ctx.clock.clearTimer(idleTimer);
+        controller.error(toRpcError(thrown));
+      }
+    },
+    cancel: () => {
+      if (idleTimer !== null) ctx.clock.clearTimer(idleTimer);
+      subscription.cancel();
+    },
+  });
+}
+
+/** §6.2: "Event streams idle-time-out after 10 min (resumable by cursor)". */
+export const EVENT_STREAM_IDLE_TIMEOUT_MS = 600_000;

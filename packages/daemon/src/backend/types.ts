@@ -23,10 +23,8 @@
  *
  * ## Deliberately absent (seams for later steps)
  *
- * Command execution (`execStream`, the §9.2 shim handshake, signals) and
- * workspace transfer (§10) are **not** on this interface yet. They arrive with
- * implementation-order steps 5 and 6; adding them is a pure extension because
- * every method here is machine-scoped and none of them assume a process model.
+ * Workspace transfer (§10) is **not** on this interface yet; it arrives with
+ * implementation-order step 6.
  */
 
 /** §11/§F8: a loopback port mapping fixed at machine creation. */
@@ -54,6 +52,56 @@ export interface MachineSpec {
 export type MachineProbe = "running" | "stopped" | "missing";
 
 /**
+ * One event from a raw exec stream.
+ *
+ * §3 F5: "`execStream` events are `{kind, data}` with **no sequence
+ * numbers**." Sequencing is daemon business (§9.5) and deliberately absent
+ * here, so a backend can never invent an ordering the journal disagrees with.
+ */
+export type ExecStreamEvent =
+  | { readonly kind: "stdout" | "stderr"; readonly data: Uint8Array }
+  | { readonly kind: "exit"; readonly exitCode: number };
+
+/** How a raw exec stream ended. */
+export interface ExecStreamOutcome {
+  /**
+   * The exit code, or `null` when the stream closed without one — a process
+   * killed by a signal, a transport that dropped, a guest that vanished. §9.3
+   * turns that distinction into `interrupted`/`outcome-unknown` versus a
+   * terminal exit, and "never inferred success" depends on the backend being
+   * honest here.
+   */
+  readonly exitCode: number | null;
+}
+
+/**
+ * A live exec stream. §3 F3: "A background process started via `exec` dies
+ * with its exec session. A long-running process must be held by a live
+ * `execStream`" — so holding this object *is* what keeps the command alive.
+ */
+export interface ExecStream {
+  readonly events: AsyncIterable<ExecStreamEvent>;
+  /** Resolves when the stream closes, whatever the reason. Never rejects. */
+  readonly settled: Promise<ExecStreamOutcome>;
+  /**
+   * Stop consuming and release local resources.
+   *
+   * Explicitly **not** a kill: §9.4 requires termination to go through a
+   * signal delivered to the process group by an exec of `kill` with argv, and
+   * §9.4/§8.5 are built on the fact that a stream can outlive the daemon's
+   * wish to be rid of it.
+   */
+  close(): void;
+}
+
+export interface ExecOptions {
+  /** Guest-absolute working directory (§9.1: at or below `/workspace`). */
+  readonly cwd?: string;
+  /** Environment for the process. §9.1's denylist is enforced before this. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/**
  * A dumb handle to one machine.
  *
  * Deliberately dumb: it carries no timeout, no retry, and no state. §8.5's
@@ -68,6 +116,21 @@ export interface MachineHandle {
   stop(): Promise<void>;
   /** §8.5: removes the machine and its disk. Idempotent. */
   deleteMachine(): Promise<void>;
+
+  /**
+   * Run `argv` in the guest and hand back its raw stream (§3 F3/F5).
+   *
+   * This is the *primitive*: no shim, no handshake, no sequencing, no
+   * timeouts. Everything §9.2–§9.5 specifies is daemon-side logic layered on
+   * top, which is what lets the command runtime port from `FakeBackend` to
+   * `SmolLocalBackend` unchanged.
+   *
+   * The backend must guarantee the process is a **process-group leader**, so
+   * the §9.2 shim's `$$` is a signalable pgid (§9.4). `FakeBackend` gets that
+   * from a detached spawn; a guest backend gets it from `setsid` in the argv
+   * it hands the SDK.
+   */
+  execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream>;
 }
 
 // --------------------------------------------------------------------------
@@ -130,6 +193,28 @@ export interface SandboxBackend {
 
   /** Read the machine's state without starting it. */
   probeMachine(machineName: string): Promise<MachineProbe>;
+
+  /**
+   * The guest path prefix this backend maps `/workspace` and `/run` onto, if
+   * any. `null` for a real guest, where those paths are literal.
+   *
+   * §9.4 needs the pidfile path the shim wrote, and `FakeBackend` runs the
+   * "guest" as a host process whose filesystem root is its disk directory.
+   * Exposing the mapping keeps the daemon's path arithmetic identical for
+   * both backends: it always computes guest-absolute paths and asks the
+   * backend to resolve them.
+   */
+  guestPathPrefix(machineName: string): string | null;
+
+  /**
+   * The machine's current boot identity (§9.2, §9.4).
+   *
+   * §9.4 only trusts a pidfile whose recorded bootId matches the machine's
+   * current one, so a pgid written before a stop/start can never be signalled
+   * after it. `FakeBackend` fabricates one per boot; a guest backend reads
+   * `/proc/sys/kernel/random/boot_id`. `null` means the machine is gone.
+   */
+  bootId(machineName: string): Promise<string | null>;
 
   /**
    * A handle for an existing machine **without** starting it.

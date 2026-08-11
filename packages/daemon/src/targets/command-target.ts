@@ -18,6 +18,8 @@ import type { CommandInfo, Permission } from "@sandboxd/protocol";
 import { createSandboxdError } from "@sandboxd/protocol";
 
 import { requireCommandRow, toCommandInfo } from "../commands/rows.js";
+import type { CommandService } from "../commands/service.js";
+import type { Subscription } from "../commands/spool.js";
 import { failure } from "../errors.js";
 import { currentGeneration, requirePermission } from "../refs/permissions.js";
 import type { TargetContext } from "./session-target.js";
@@ -105,6 +107,38 @@ export class CommandTarget {
   }
 
   // ---- §6 Command --------------------------------------------------------
+
+  /**
+   * §6: `events(opts: { after: number })`. Requires `command.read`, which §8.7
+   * keeps in the read subset — so a stale-generation ref can still follow a
+   * command's output even though it can no longer cancel it.
+   */
+  async events(after: number): Promise<Subscription> {
+    this.#require(COMMAND_PERMISSIONS.events);
+    return this.#requireCommands().spool.subscribe(this.#state.commandId, after);
+  }
+
+  /** §6, §9.4. §8.7: "`cancel` is a write." */
+  async cancel(operationId: string): Promise<CommandInfo> {
+    this.#require(COMMAND_PERMISSIONS.cancel);
+    return this.#requireCommands().cancel({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      commandId: this.#state.commandId,
+      operationId,
+      fencingGeneration: this.#state.refGeneration,
+    });
+  }
+
+  #requireCommands(): CommandService {
+    const commands = this.#ctx.commands;
+    if (commands === undefined) {
+      throw failure(createSandboxdError("backend-failure", { retryable: false }), {
+        internalReason: "command-runtime-absent",
+      });
+    }
+    return commands;
+  }
 
   async inspect(): Promise<CommandInfo> {
     this.#require(COMMAND_PERMISSIONS.inspect);

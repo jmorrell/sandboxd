@@ -27,11 +27,17 @@
  * each already having a permission assigned in {@link SESSION_PERMISSIONS}.
  */
 
-import type { DestroyResult, Permission, SandboxInfo } from "@sandboxd/protocol";
+import type {
+  DestroyResult,
+  ExecRequest,
+  Permission,
+  SandboxInfo,
+} from "@sandboxd/protocol";
 import { OperationIdSchema, createSandboxdError } from "@sandboxd/protocol";
 
 import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
+import type { CommandService, CreatedCommandRecord } from "../commands/service.js";
 import { requireCommandRow } from "../commands/rows.js";
 import { currentGeneration, requirePermission } from "../refs/permissions.js";
 import type { SandboxService } from "../sandboxes/service.js";
@@ -59,6 +65,8 @@ export const SESSION_PERMISSIONS = Object.freeze({
 export interface TargetContext {
   readonly journal: Journal;
   readonly service: SandboxService;
+  /** §9's runtime. Absent only in tests that exercise lifecycle alone. */
+  readonly commands?: CommandService;
 }
 
 export interface SessionTargetState {
@@ -189,6 +197,27 @@ export class SessionTarget {
         ? {}
         : { discardWorkspace: request.discardWorkspace }),
     });
+  }
+
+  /** §6: `exec(req: ExecRequest)`. §9.1's bounds are the protocol schema's. */
+  async exec(request: ExecRequest): Promise<CreatedCommandRecord> {
+    this.#require(SESSION_PERMISSIONS.exec);
+    return this.#requireCommands().exec({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+      request,
+    });
+  }
+
+  #requireCommands(): CommandService {
+    const commands = this.#ctx.commands;
+    if (commands === undefined) {
+      throw failure(createSandboxdError("backend-failure", { retryable: false }), {
+        internalReason: "command-runtime-absent",
+      });
+    }
+    return commands;
   }
 
   /**

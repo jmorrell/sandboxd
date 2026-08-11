@@ -55,6 +55,11 @@ export interface DaemonConfig {
   readonly deleteMachineTimeoutMs: number;
   /** §9.4: "wait <= 10 s for streams to settle". */
   readonly stopSettleTimeoutMs: number;
+  /**
+   * Default `timeoutSeconds` when a caller omits it (§6.3 leaves the default
+   * daemon-side; §6.4 advertises the maximum as `limits.maxCommandSeconds`).
+   */
+  readonly commandTimeoutSecondsDefault: number;
   /** §8.5: the final checkpoint's "120 s bound". */
   readonly finalCheckpointTimeoutMs: number;
 
@@ -87,6 +92,7 @@ export const DAEMON_CONFIG_DEFAULTS = Object.freeze({
   ttlSecondsMax: TTL_SECONDS_MAX,
   deleteMachineTimeoutMs: 30_000,
   stopSettleTimeoutMs: 10_000,
+  commandTimeoutSecondsDefault: 300,
   finalCheckpointTimeoutMs: 120_000,
   retentionDays: 7,
   ledgerRetentionDays: 90,
@@ -126,6 +132,8 @@ export function createDaemonConfig(init: DaemonConfigInit): DaemonConfig {
     deleteMachineTimeoutMs:
       init.deleteMachineTimeoutMs ?? DAEMON_CONFIG_DEFAULTS.deleteMachineTimeoutMs,
     stopSettleTimeoutMs: init.stopSettleTimeoutMs ?? DAEMON_CONFIG_DEFAULTS.stopSettleTimeoutMs,
+    commandTimeoutSecondsDefault:
+      init.commandTimeoutSecondsDefault ?? DAEMON_CONFIG_DEFAULTS.commandTimeoutSecondsDefault,
     finalCheckpointTimeoutMs:
       init.finalCheckpointTimeoutMs ?? DAEMON_CONFIG_DEFAULTS.finalCheckpointTimeoutMs,
     retentionDays: init.retentionDays ?? DAEMON_CONFIG_DEFAULTS.retentionDays,

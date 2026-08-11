@@ -40,6 +40,7 @@ export const DAEMON_EVENT_KINDS = [
   "checkpoint-adopted",
   "checkpoint-abandoned",
   "command-terminalized",
+  "command-launched",
   "sandbox-repaired",
   "reconnect-failed",
 

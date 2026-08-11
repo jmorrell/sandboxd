@@ -19,11 +19,12 @@
  *
  * - **`cancel_requested` → terminal state.** §8.4 pass 2 says "the terminal
  *   state their recorded `cancel_cause` requested (`canceled` or `timeout`)",
- *   which covers `user` and `timeout` but not `stop`/`destroy`. Mapping used:
- *   `user`→`canceled`/`canceled`, `destroy`→`canceled`/`canceled`,
- *   `timeout`→`timeout`/`timeout`, `stop`→`canceled`/`guest-stop` (§9.4 names
- *   `guest-stop` as the reason a `stop` ends a command). All four land in
- *   §8.4's stated pair of terminal states.
+ *   which covers `user` and `timeout` but not `stop`/`destroy`. The mapping is
+ *   shared with the runtime (`CANCEL_TERMINAL` in `commands/service.ts`) so a
+ *   recovered command and a settled one cannot disagree:
+ *   `user`/`destroy`→`canceled`, `timeout`→`timeout`, and `stop`→`interrupted`
+ *   with `guest-stop`, which §9.4 states outright ("commands whose streams end
+ *   without exit events become `interrupted` (`guest-stop`)").
  * - **The held operation for `starting`/`stopping`.** §8.4 states the
  *   operation outcome only for pass 2 and for `importing`/`checkpointing`. For
  *   the others this module records the outcome the *probe proves*: a `starting`
@@ -157,7 +158,7 @@ const CANCEL_CAUSE_TERMINAL: Readonly<
   user: { state: "canceled", reason: "canceled" },
   destroy: { state: "canceled", reason: "canceled" },
   timeout: { state: "timeout", reason: "timeout" },
-  stop: { state: "canceled", reason: "guest-stop" },
+  stop: { state: "interrupted", reason: "guest-stop" },
 });
 
 /** §8.1 gives `command_output` one `data BLOB`; terminal payloads are JSON. */

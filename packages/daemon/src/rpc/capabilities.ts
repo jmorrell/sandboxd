@@ -21,10 +21,8 @@ import {
 } from "@sandboxd/protocol";
 
 import type { SandboxBackend } from "../backend/types.js";
+import { MAX_RUNNING_COMMANDS } from "../commands/service.js";
 import type { DaemonConfig } from "../config.js";
-
-/** §9.6: "Per sandbox: <= 8 concurrent running commands". */
-export const MAX_CONCURRENT_COMMANDS_PER_SANDBOX = 8;
 
 /** §13: "the per-sandbox byte budget (512 MiB)" for checkpoints. */
 export const MAX_CHECKPOINT_BYTES = 512 * MIB;
@@ -52,12 +50,17 @@ export const FAKE_CAPABILITIES: Readonly<
     fork: false,
   }),
   process: Object.freeze({
-    exec: false,
-    streamingOutput: false,
-    outputReplay: false,
+    // §9 is implemented against this backend: the fake runs real host
+    // processes in real process groups, so exec, streamed output, durable
+    // replay (§9.5) and signals (§9.4) are all genuinely available.
+    exec: true,
+    streamingOutput: true,
+    outputReplay: true,
     stdin: false,
-    signals: false,
+    signals: true,
     pty: false,
+    // §3 F1/F2 hold for the fake too: its "guest" processes die with the
+    // daemon that spawned them.
     survivesDaemonRestart: false,
   }),
   ingress: Object.freeze({
@@ -81,12 +84,6 @@ export const FAKE_CAPABILITIES: Readonly<
  * is §6.4's whole point.
  */
 const UNIMPLEMENTED_IN_THIS_BUILD = Object.freeze({
-  process: Object.freeze({
-    exec: false,
-    streamingOutput: false,
-    outputReplay: false,
-    signals: false,
-  }),
   workspace: Object.freeze({ archiveTransfer: false, checkpoint: false }),
 });
 
@@ -108,7 +105,7 @@ export function buildCapabilities(
     protocolVersion: PROTOCOL_VERSION,
     backend: { id: backend.id, version: backend.version },
     lifecycle: { ...base.lifecycle },
-    process: { ...base.process, ...UNIMPLEMENTED_IN_THIS_BUILD.process },
+    process: { ...base.process },
     workspace: {
       ...UNIMPLEMENTED_IN_THIS_BUILD.workspace,
       // §10.2 / §13 bounds are stated even while the transfer path is absent:
@@ -122,7 +119,7 @@ export function buildCapabilities(
     limits: {
       maxSandboxes: config.maxSandboxes,
       maxCommandSeconds: TIMEOUT_SECONDS_MAX,
-      maxConcurrentCommandsPerSandbox: MAX_CONCURRENT_COMMANDS_PER_SANDBOX,
+      maxConcurrentCommandsPerSandbox: MAX_RUNNING_COMMANDS,
     },
   });
 }

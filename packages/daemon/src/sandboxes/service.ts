@@ -27,9 +27,9 @@
  * (a write, per §8.7) after a fence bump.
  *
  * Not here, by design:
- * - **Commands** — step 5. §9.4's "cancel all running commands; wait <= 10 s
- *   for streams to settle" before `stop`/`destroy` is a documented no-op seam
- *   ({@link SandboxService.settleCommands}).
+ * - **Commands** are owned by `commands/service.ts`; this service reaches them
+ *   only through {@link CommandRuntime} for §9.4's stop-order, which keeps the
+ *   dependency one-way.
  * - **Checkpoints** — step 6. §8.5's final-checkpoint policy is a documented
  *   seam ({@link FinalCheckpointPolicy}) invoked between admit and
  *   `Machine.delete`.
@@ -63,6 +63,7 @@ import { NoopFaultInjector } from "../faults.js";
 import type { Journal } from "../journal/db.js";
 import { appendEvent } from "../journal/events.js";
 import type { JsonObject } from "../json.js";
+import type { CommandRuntime } from "../commands/service.js";
 import { RandomNameSource, pickUniqueDisplayName } from "../naming/display-names.js";
 import { UnknownOutcomeError, runOperation } from "../operations/envelope.js";
 import type { OperationEnv } from "../operations/envelope.js";
@@ -169,6 +170,8 @@ export interface SandboxServiceDeps {
    * Linux) and because tests must be able to pin it.
    */
   readonly hostMemAvailableMb?: () => number;
+  /** §9.4's stop-order needs the command runtime; attached after construction. */
+  readonly commands?: CommandRuntime;
 }
 
 function parseWith<T>(schema: ZodType<T>, value: unknown, internalReason: string): T {
@@ -226,6 +229,7 @@ export class SandboxService {
   readonly #names: NameSource;
   readonly #finalCheckpoint: FinalCheckpointPolicy;
   readonly #hostMemAvailableMb: () => number;
+  #commands: CommandRuntime | null = null;
 
   constructor(deps: SandboxServiceDeps) {
     this.#journal = deps.journal;
@@ -243,6 +247,7 @@ export class SandboxService {
     this.#finalCheckpoint = deps.finalCheckpointPolicy ?? DISCARDING_FINAL_CHECKPOINT_POLICY;
     this.#hostMemAvailableMb =
       deps.hostMemAvailableMb ?? (() => Number.POSITIVE_INFINITY);
+    this.#commands = deps.commands ?? null;
   }
 
   get backend(): SandboxBackend {
@@ -830,20 +835,28 @@ export class SandboxService {
   // ------------------------------------------------------------------------
 
   /**
-   * §9.4 seam: cancel every running command and wait for its stream to settle
-   * before `stop`/`destroy` touches the machine (**F4**: `Machine.stop()`
-   * blocks while an `execStream` is active).
+   * §9.4's stop-order: "cancel all running commands; wait <= 10 s for streams
+   * to settle; if any stream is still live, **fail the stop operation** with
+   * `limit-exceeded` and leave the sandbox truthfully `ready` — never call
+   * `Machine.stop` with an active stream [A0 F4, R2-2]."
    *
-   * A deliberate no-op until implementation-order step 5 — no command can
-   * exist yet. When commands land, this becomes the escalation of §9.4
-   * (SIGTERM → 5 s → SIGKILL, bounded by `config.stopSettleTimeoutMs`) and
-   * gains the ability to fail its caller with `limit-exceeded`.
+   * The failure is raised here, inside the effect, so the envelope's
+   * compensating transaction is what returns the sandbox to its base state —
+   * the same machinery every other truthful failure uses.
    */
-  protected async settleCommands(
-    _sessionId: string,
-    _cause: "stop" | "destroy",
-  ): Promise<void> {
-    // Intentionally empty; see the doc comment.
+  async settleCommands(sessionId: string, cause: "stop" | "destroy"): Promise<void> {
+    if (this.#commands === null) return;
+    const result = await this.#commands.settleCommands(sessionId, cause);
+    if (result.settled) return;
+    throw failure(
+      createSandboxdError("limit-exceeded", { details: { limit: result.live.length } }),
+      { internalReason: "commands-unsettled" },
+    );
+  }
+
+  /** Attach the §9 command runtime after construction (it needs this service). */
+  attachCommandRuntime(runtime: CommandRuntime): void {
+    this.#commands = runtime;
   }
 }
 

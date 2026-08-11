@@ -17,6 +17,9 @@
  * socket.
  */
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { FakeBackend, FakeHost } from "./backend/fake.js";
 import type { SandboxBackend } from "./backend/types.js";
 import { ensureDevGrant } from "./auth/grant.js";
@@ -26,7 +29,11 @@ import type { DaemonConfig } from "./config.js";
 import { createDaemonConfig } from "./config.js";
 import type { FaultInjector } from "./faults.js";
 import { NoopFaultInjector } from "./faults.js";
+import { CommandService } from "./commands/service.js";
+import { SHIM_TEXT } from "./commands/shim.js";
+import { CommandSpool } from "./commands/spool.js";
 import { Journal } from "./journal/db.js";
+import { CryptoIdSource } from "./sandboxes/naming.js";
 import type { ReconcileReport } from "./recovery/reconcile.js";
 import { Reconciler } from "./recovery/reconcile.js";
 import { buildCapabilities } from "./rpc/capabilities.js";
@@ -65,6 +72,7 @@ export interface Daemon {
   readonly config: DaemonConfig;
   readonly journal: Journal;
   readonly service: SandboxService;
+  readonly commands: CommandService;
   readonly backend: SandboxBackend;
   readonly grant: string;
   /** Populated by `start()`. */
@@ -96,6 +104,24 @@ export function createDaemon(options: DaemonOptions): Daemon {
   const mutex = new SessionMutex();
   const service = new SandboxService({ journal, clock, faults, mutex, backend, config });
 
+  // §9: the command runtime. It depends on the journal and the backend, and
+  // the sandbox service depends on it only through `CommandRuntime` (§9.4's
+  // stop-order), so the cycle is broken by attaching it after construction.
+  const spool = new CommandSpool({ journal, clock });
+  const ids = new CryptoIdSource();
+  const commands = new CommandService({
+    journal,
+    clock,
+    faults,
+    mutex,
+    backend,
+    config,
+    spool,
+    newCommandId: () => ids.commandId(),
+    shimPath: (machineName) => installShim(backend, machineName),
+  });
+  service.attachCommandRuntime(commands);
+
   const listen: RpcListen =
     options.listen ?? { kind: "unix", socketPath: `${config.stateRoot}/${RPC_SOCKET_FILENAME}` };
 
@@ -107,6 +133,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
     config,
     journal,
     service,
+    commands,
     backend,
     grant,
     get recovery() {
@@ -124,6 +151,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
       const context: RpcContext = {
         journal,
         service,
+        commands,
         clock,
         // Validated here, so an incoherent claim fails startup (§6.4).
         capabilities: buildCapabilities(backend, config),
@@ -136,6 +164,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
       if (stopped) return;
       stopped = true;
       if (rpc !== null) await rpc.close();
+      commands.close();
       journal.close();
     },
   };
@@ -175,4 +204,25 @@ export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
   process.once("SIGTERM", shutdown);
 
   return daemon;
+}
+
+/**
+ * Materialize the §9.2 shim inside a machine and return the path the backend's
+ * exec will see.
+ *
+ * Idempotent and cheap: the text is fixed (`SHIM_TEXT`), so rewriting it before
+ * every launch costs one small write and removes any question of a machine
+ * created by an older daemon holding a stale shim.
+ */
+export function installShim(backend: SandboxBackend, machineName: string): string {
+  const prefix = backend.guestPathPrefix(machineName);
+  const guestPath = "/sbx-shim.sh";
+  if (prefix === null) {
+    // A real guest: the shim is written in-guest by the backend adapter
+    // (implementation step 5b), which owns the transfer path.
+    return guestPath;
+  }
+  const hostPath = join(prefix, "sbx-shim.sh");
+  writeFileSync(hostPath, SHIM_TEXT, { mode: 0o700 });
+  return hostPath;
 }

@@ -470,7 +470,9 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       state: "cancel_requested",
       cancelCause: "stop",
       startedAt: 5,
-      expectedState: "canceled",
+      // §9.4: "commands whose streams end without exit events become
+      // `interrupted` (`guest-stop`)".
+      expectedState: "interrupted",
       expectedReason: "guest-stop",
       expectedOperation: "succeeded",
     },

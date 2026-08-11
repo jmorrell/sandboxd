@@ -38,6 +38,9 @@ export default defineConfig({
         test: {
           name: "daemon",
           include: ["packages/daemon/test/**/*.test.ts"],
+          // The §9 command tests drive real child processes through a real
+          // kernel; their waits are bounded but not instant.
+          testTimeout: 30_000,
         },
       },
       {
@@ -45,6 +48,7 @@ export default defineConfig({
         test: {
           name: "contract",
           include: ["test/contract/**/*.test.ts"],
+          testTimeout: 30_000,
         },
       },
       {
