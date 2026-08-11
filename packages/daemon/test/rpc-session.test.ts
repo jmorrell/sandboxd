@@ -162,7 +162,10 @@ describe("session lifecycle over the wire (§6)", () => {
     expect((await created.session.stop("op-stop")).state).toBe("stopped");
     expect((await created.session.start("op-start")).state).toBe("ready");
 
-    const result = await created.session.destroy({ operationId: "op-destroy" });
+    const result = await created.session.destroy({
+      operationId: "op-destroy",
+      discardWorkspace: true,
+    });
     expect(result.finalCheckpoint).toEqual({ skipped: "discarded" });
     expect(await h.daemon.backend.listMachines()).toEqual([]);
   });
@@ -290,7 +293,7 @@ describe("restore after disconnect (§8.6, §16 step 8)", () => {
     expect(wires[0]).toContain("invalid-reference");
 
     // Destroying revokes the ref; the same uniform answer follows.
-    await created.session.destroy({ operationId: "op-destroy" });
+    await created.session.destroy({ operationId: "op-destroy", discardWorkspace: true });
     expect(JSON.stringify(asSandboxdError(await ctl.restore(created.sessionRef).catch((e) => e)))).toBe(
       wires[0],
     );

@@ -102,10 +102,7 @@ describe("create (§8.5, §12)", () => {
   it("rejects a replay with different params as operation-conflict (§8.2)", async () => {
     await h.service.create(OWNER, createRequest("op-x"));
     const code = await codeOf(
-      h.service.create(
-        OWNER,
-        createRequest("op-x", { resources: { cpus: 1, memoryMb: 1024, storageGb: 5 } }),
-      ),
+      h.service.create(OWNER, createRequest("op-x", { ttlSeconds: 60 })),
     );
     expect(code).toBe("operation-conflict");
   });
@@ -164,6 +161,7 @@ describe("§12 admission policy", () => {
       sessionId: a.sessionId,
       operationId: "op-destroy",
       fencingGeneration: 1,
+      discardWorkspace: true,
     });
     await expect(h.service.create(OWNER, createRequest("op-3"))).resolves.toMatchObject({
       info: { state: "ready" },
@@ -183,11 +181,12 @@ describe("§12 admission policy", () => {
   it.each(memoryCases)(
     "reservation formula: %s",
     async (_label, hostTotalMb, requestMb, expected) => {
-      const harness = createLifecycleHarness({ hostTotalMb });
+      const harness = createLifecycleHarness({
+        hostTotalMb,
+        resourceAllocation: { cpus: 1, memoryMb: requestMb, storageGb: 1 },
+      });
       try {
-        const request = createRequest("op-mem", {
-          resources: { cpus: 1, memoryMb: requestMb, storageGb: 1 },
-        });
+        const request = createRequest("op-mem");
         if (expected === "ok") {
           await expect(harness.service.create(OWNER, request)).resolves.toBeDefined();
         } else {
@@ -200,20 +199,17 @@ describe("§12 admission policy", () => {
   );
 
   it("subtracts already-admitted memory, not current usage [rev-7]", async () => {
-    const harness = createLifecycleHarness({ hostTotalMb: 4096 + 2048 + 1024 });
+    const harness = createLifecycleHarness({
+      hostTotalMb: 4096 + 2048 + 1024,
+      resourceAllocation: { cpus: 1, memoryMb: 2048, storageGb: 1 },
+    });
     try {
-      await harness.service.create(
-        OWNER,
-        createRequest("op-a", { resources: { cpus: 1, memoryMb: 2048, storageGb: 1 } }),
-      );
+      await harness.service.create(OWNER, createRequest("op-a"));
       // 1024 MiB of headroom left: a 2048 MiB request must fail even though
       // the first guest is using none of its reservation.
       expect(
         await codeOf(
-          harness.service.create(
-            OWNER,
-            createRequest("op-b", { resources: { cpus: 1, memoryMb: 2048, storageGb: 1 } }),
-          ),
+          harness.service.create(OWNER, createRequest("op-b")),
         ),
       ).toBe("host-capacity");
     } finally {
@@ -349,15 +345,29 @@ describe("destroy (§8.5)", () => {
     machineName = row(sessionId)!.machine_name;
   });
 
-  function destroyRequest(operationId: string, discardWorkspace?: boolean) {
+  function destroyRequest(operationId: string, discardWorkspace = true) {
     return {
       ownerId: OWNER,
       sessionId,
       operationId,
       fencingGeneration: 1,
-      ...(discardWorkspace === undefined ? {} : { discardWorkspace }),
+      discardWorkspace,
     };
   }
+
+  it("refuses implicit workspace discard until checkpoints are implemented", async () => {
+    expect(
+      await codeOf(
+        h.service.destroy({
+          ownerId: OWNER,
+          sessionId,
+          operationId: "op-safe-destroy",
+          fencingGeneration: 1,
+        }),
+      ),
+    ).toBe("backend-failure");
+    expect(row(sessionId)?.state).toBe("ready");
+  });
 
   it("deletes the machine and disk and releases the port immediately (§13)", async () => {
     const result = await h.service.destroy(destroyRequest("op-destroy"));

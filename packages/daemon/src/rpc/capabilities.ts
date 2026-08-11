@@ -21,7 +21,7 @@ import {
 } from "@sandboxd/protocol";
 
 import type { SandboxBackend } from "../backend/types.js";
-import { MAX_RUNNING_COMMANDS } from "../commands/service.js";
+import { maxConcurrentCommands } from "../commands/service.js";
 import type { DaemonConfig } from "../config.js";
 
 /** §13: "the per-sandbox byte budget (512 MiB)" for checkpoints. */
@@ -114,12 +114,15 @@ export function buildCapabilities(
       maxCheckpointBytes: MAX_CHECKPOINT_BYTES,
     },
     ingress: { ...base.ingress },
-    network: { ...base.network },
+    network: {
+      ...base.network,
+      ...(backend.id === "smol-local" ? { guestEgress: config.machineNetwork } : {}),
+    },
     secrets: { injection: false },
     limits: {
       maxSandboxes: config.maxSandboxes,
       maxCommandSeconds: TIMEOUT_SECONDS_MAX,
-      maxConcurrentCommandsPerSandbox: MAX_RUNNING_COMMANDS,
+      maxConcurrentCommandsPerSandbox: maxConcurrentCommands(backend),
     },
   });
 }

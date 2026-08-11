@@ -136,7 +136,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     const restored = restore(created.sessionRef);
     if (restored.kind !== "session") throw new Error("unreachable");
 
-    await restored.session.destroy({ operationId: "op-destroy" });
+    await restored.session.destroy({ operationId: "op-destroy", discardWorkspace: true });
 
     expect(await codeOf(() => restore(created.sessionRef))).toBe("invalid-reference");
     expect(

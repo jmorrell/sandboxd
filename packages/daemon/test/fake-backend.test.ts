@@ -26,6 +26,8 @@ function newHost(): FakeHost {
 function spec(machineName: string, overrides: Partial<MachineSpec> = {}): MachineSpec {
   return {
     machineName,
+    image: "sandboxd-test:fake",
+    network: "disabled",
     cpus: 2,
     memoryMb: 2048,
     storageGb: 10,

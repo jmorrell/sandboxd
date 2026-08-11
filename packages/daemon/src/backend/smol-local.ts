@@ -1,0 +1,226 @@
+import { Machine, SmolError, type ExecEvent } from "smolmachines";
+
+import type {
+  DiskRecord,
+  ExecOptions,
+  ExecStream,
+  ExecStreamEvent,
+  MachineHandle,
+  MachineProbe,
+  MachineRecord,
+  MachineSpec,
+  PortRecord,
+  SandboxBackend,
+} from "./types.js";
+
+const LOCAL = Object.freeze({ target: "local" as const });
+
+/**
+ * Thin adapter over the public smolmachines 1.7.4 API.
+ *
+ * The SDK cannot open a stopped machine without starting it. After a daemon
+ * restart, a probe or lifecycle call may therefore briefly start a persistent
+ * machine before stopping or deleting it. This is an explicit PoC limitation;
+ * the adapter never reads smolvm's private database or shells out to its CLI.
+ */
+export class SmolLocalBackend implements SandboxBackend {
+  readonly id = "smol-local" as const;
+  readonly version = "1.7.4";
+
+  readonly #machines = new Map<string, Machine>();
+  readonly #specs = new Map<string, MachineSpec>();
+
+  async createMachine(spec: MachineSpec): Promise<MachineHandle> {
+    const machine = await Machine.create(
+      {
+        name: spec.machineName,
+        image: spec.image,
+        persistent: true,
+        resources: {
+          cpus: spec.cpus,
+          memoryMb: spec.memoryMb,
+          storageGb: spec.storageGb,
+          network: spec.network === "unrestricted",
+        },
+        ports: spec.ports.map(({ host, guest }) => ({ host, guest })),
+      },
+      LOCAL,
+    );
+    this.#machines.set(spec.machineName, machine);
+    this.#specs.set(spec.machineName, spec);
+    return new SmolMachineHandle(this, spec.machineName);
+  }
+
+  async connectMachine(machineName: string): Promise<MachineHandle | null> {
+    try {
+      await this.#machine(machineName);
+      return new SmolMachineHandle(this, machineName);
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  async probeMachine(machineName: string): Promise<MachineProbe> {
+    const cached = this.#machines.get(machineName);
+    if (cached !== undefined) return normalizeState(await cached.state());
+
+    // Public 1.7.4 has no non-starting open/probe. Connecting is the only
+    // supported way to distinguish a stopped record from a missing one.
+    const connected = await this.connectMachine(machineName);
+    return connected === null ? "missing" : "running";
+  }
+
+  machineHandle(machineName: string): MachineHandle {
+    return new SmolMachineHandle(this, machineName);
+  }
+
+  guestPathPrefix(_machineName: string): null {
+    return null;
+  }
+
+  async bootId(machineName: string): Promise<string | null> {
+    try {
+      const result = await (await this.#machine(machineName)).exec([
+        "/bin/sh",
+        "-c",
+        "cat /proc/sys/kernel/random/boot_id",
+      ], { timeout: 10 });
+      return result.exitCode === 0 ? result.stdout.trim() || null : null;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  async stopMachine(machineName: string): Promise<void> {
+    try {
+      const machine = await this.#machine(machineName);
+      await machine.stop();
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
+  }
+
+  async deleteMachine(machineName: string): Promise<void> {
+    try {
+      const machine = await this.#machine(machineName);
+      await machine.delete();
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    } finally {
+      this.#machines.delete(machineName);
+      this.#specs.delete(machineName);
+    }
+  }
+
+  async execStream(
+    machineName: string,
+    argv: readonly string[],
+    options: ExecOptions = {},
+  ): Promise<ExecStream> {
+    const machine = await this.#machine(machineName);
+    const raw = machine.execStream([...argv], {
+      ...(options.cwd === undefined ? {} : { workdir: options.cwd }),
+      ...(options.env === undefined ? {} : { env: { ...options.env } }),
+      ...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds }),
+    });
+
+    let resolveSettled!: (value: { exitCode: number | null }) => void;
+    const settled = new Promise<{ exitCode: number | null }>((resolve) => {
+      resolveSettled = resolve;
+    });
+    let exitCode: number | null = null;
+    let finished = false;
+
+    const events: AsyncIterable<ExecStreamEvent> = {
+      async *[Symbol.asyncIterator]() {
+        try {
+          for await (const event of raw) {
+            const mapped = mapEvent(event);
+            if (mapped.kind === "exit") exitCode = mapped.exitCode;
+            yield mapped;
+          }
+        } finally {
+          if (!finished) {
+            finished = true;
+            resolveSettled({ exitCode });
+          }
+        }
+      },
+    };
+
+    return {
+      events,
+      settled,
+      close(): void {
+        // A1 showed return() can queue behind the live operation. Do not await
+        // it or claim it interrupts the guest process.
+        void raw.return(undefined).catch(() => undefined);
+      },
+    };
+  }
+
+  async listMachines(): Promise<MachineRecord[]> {
+    throw inspectionUnsupported();
+  }
+
+  async listDisks(): Promise<DiskRecord[]> {
+    throw inspectionUnsupported();
+  }
+
+  async listPorts(): Promise<PortRecord[]> {
+    throw inspectionUnsupported();
+  }
+
+  async #machine(machineName: string): Promise<Machine> {
+    const cached = this.#machines.get(machineName);
+    if (cached !== undefined) return cached;
+    const machine = await Machine.connect(machineName, LOCAL);
+    this.#machines.set(machineName, machine);
+    return machine;
+  }
+}
+
+class SmolMachineHandle implements MachineHandle {
+  constructor(
+    readonly backend: SmolLocalBackend,
+    readonly machineName: string,
+  ) {}
+
+  stop(): Promise<void> {
+    return this.backend.stopMachine(this.machineName);
+  }
+
+  deleteMachine(): Promise<void> {
+    return this.backend.deleteMachine(this.machineName);
+  }
+
+  execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {
+    return this.backend.execStream(this.machineName, argv, options);
+  }
+}
+
+function mapEvent(event: ExecEvent): ExecStreamEvent {
+  switch (event.kind) {
+    case "stdout":
+    case "stderr":
+      return { kind: event.kind, data: new TextEncoder().encode(event.data) };
+    case "exit":
+      return { kind: "exit", exitCode: event.exitCode };
+    case "error":
+      return { kind: "error" };
+  }
+}
+
+function normalizeState(state: string): MachineProbe {
+  return state === "running" || state === "started" ? "running" : "stopped";
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof SmolError && error.code === "NOT_FOUND";
+}
+
+function inspectionUnsupported(): Error {
+  return new Error("smolmachines 1.7.4 does not expose complete machine enumeration");
+}

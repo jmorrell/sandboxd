@@ -59,24 +59,18 @@ describe("sbx (§5)", () => {
     expect(destroyed.output).toEqual({ finalCheckpoint: { skipped: "discarded" } });
   });
 
-  it("creates with a preview port and custom resources", async () => {
+  it("creates with a preview port and daemon-owned resources", async () => {
     h = await createRpcHarness();
     const created = await cli(h, [
       "create",
       "--preview",
-      "--cpus",
-      "1",
-      "--memory-mb",
-      "1024",
-      "--storage-gb",
-      "2",
       "--ttl-seconds",
       "600",
     ]);
     const info = (created.output as { info: Record<string, unknown> }).info;
     expect(info["hasPreview"]).toBe(true);
     expect(info["resources"]).toMatchObject({
-      configured: { cpus: 1, memoryMb: 1024, storageGb: 2 },
+      configured: { cpus: 2, memoryMb: 3072, storageGb: 10 },
     });
   });
 

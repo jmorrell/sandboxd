@@ -23,7 +23,7 @@ import { asSandboxdError, connect, defaultSocketPath, readGrant } from "./client
 export const USAGE = `sbx <command> [options]
 
 Commands:
-  create [--cpus n] [--memory-mb n] [--storage-gb n] [--ttl-seconds n] [--preview]
+  create [--ttl-seconds n] [--preview]
   inspect <ref>
   stop <ref> [--operation-id id]
   start <ref> [--operation-id id]
@@ -79,9 +79,6 @@ export async function runCli(
       socket: { type: "string" },
       url: { type: "string" },
       "operation-id": { type: "string" },
-      cpus: { type: "string" },
-      "memory-mb": { type: "string" },
-      "storage-gb": { type: "string" },
       "ttl-seconds": { type: "string" },
       preview: { type: "boolean" },
       "discard-workspace": { type: "boolean" },
@@ -124,11 +121,6 @@ export async function runCli(
       case "create": {
         const request: CreateSandboxRequest = {
           operationId: values["operation-id"] ?? generateOperationId("create"),
-          resources: {
-            cpus: toInt(values.cpus, 2),
-            memoryMb: toInt(values["memory-mb"], 2048),
-            storageGb: toInt(values["storage-gb"], 10),
-          },
           ...(values["ttl-seconds"] === undefined
             ? {}
             : { ttlSeconds: toInt(values["ttl-seconds"], 14_400) }),

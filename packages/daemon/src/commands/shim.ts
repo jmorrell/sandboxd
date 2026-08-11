@@ -71,6 +71,9 @@ printf '${HANDSHAKE_PREFIX} %s\\n' "$commandid"
 exec env "$@"
 `;
 
+/** Marker used when the fixed shim is supplied inline to the guest shell. */
+export const INLINE_SHIM = "inline:sandboxd-command-shim";
+
 /** The fixed inner script that re-enters the user argv positionally. */
 export const ARGV_TRAMPOLINE = 'exec "$@"';
 
@@ -108,9 +111,7 @@ export function buildShimArgv(invocation: ShimInvocation): string[] {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([name, value]) => `${name}=${value}`);
 
-  return [
-    "/bin/sh",
-    invocation.shimPath,
+  const args = [
     invocation.pidfileDir,
     invocation.pidfilePath,
     invocation.bootId,
@@ -121,6 +122,16 @@ export function buildShimArgv(invocation: ShimInvocation): string[] {
     ARGV_TRAMPOLINE,
     "sbx",
     ...invocation.argv,
+  ];
+
+  if (invocation.shimPath === INLINE_SHIM) {
+    return ["/bin/sh", "-c", SHIM_TEXT, "sbx-shim", ...args];
+  }
+
+  return [
+    "/bin/sh",
+    invocation.shimPath,
+    ...args,
   ];
 }
 

@@ -152,7 +152,6 @@ export async function createCommandHarness(
 
   const created = await sandboxes.create(OWNER, {
     operationId: "op-create",
-    resources: { cpus: 2, memoryMb: 2048, storageGb: 10 },
   });
 
   const harness: CommandHarness = {

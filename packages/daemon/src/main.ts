@@ -21,6 +21,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { FakeBackend, FakeHost } from "./backend/fake.js";
+import { SmolLocalBackend } from "./backend/smol-local.js";
 import type { SandboxBackend } from "./backend/types.js";
 import { ensureDevGrant } from "./auth/grant.js";
 import type { Clock } from "./clock.js";
@@ -30,7 +31,7 @@ import { createDaemonConfig } from "./config.js";
 import type { FaultInjector } from "./faults.js";
 import { NoopFaultInjector } from "./faults.js";
 import { CommandService } from "./commands/service.js";
-import { SHIM_TEXT } from "./commands/shim.js";
+import { INLINE_SHIM, SHIM_TEXT } from "./commands/shim.js";
 import { CommandSpool } from "./commands/spool.js";
 import { Journal } from "./journal/db.js";
 import { CryptoIdSource } from "./sandboxes/naming.js";
@@ -45,14 +46,11 @@ import { SessionMutex } from "./sessions/mutex.js";
 
 /** §6.2: the default listener path inside the state root. */
 export const RPC_SOCKET_FILENAME = "rpc.sock";
+export const PINNED_IMAGE_PATTERN = /^[^\s@]+@sha256:[0-9a-f]{64}$/u;
 
 /**
- * Which backend to construct.
- *
- * `fake` is the default until implementation-order step 5 lands
- * `SmolLocalBackend` — and §17 puts the A1 spike #3 *before* it, so claiming a
- * smol backend now would be claiming behaviour nobody has measured. The switch
- * exists so that step is a one-line change here.
+ * Which backend to construct. Production defaults to `smol-local`; the fake
+ * is selected explicitly by test harnesses and is never a silent fallback.
  */
 export type BackendKind = "fake" | "smol-local";
 
@@ -84,11 +82,9 @@ export interface Daemon {
 
 function constructBackend(options: DaemonOptions): SandboxBackend {
   if (options.backend !== undefined) return options.backend;
-  const kind = options.backendKind ?? "fake";
+  const kind = options.backendKind ?? "smol-local";
   if (kind === "smol-local") {
-    // §17 step 5, gated on A1 spike #3 (§15) which "gate[s] the teardown
-    // semantics". Refusing is the honest answer; approximating is not (§3.1).
-    throw new Error("the smol-local backend is not implemented yet (implementation step 5)");
+    return new SmolLocalBackend();
   }
   return new FakeBackend({ host: FakeHost.at(options.config.stateRoot) });
 }
@@ -97,6 +93,13 @@ export function createDaemon(options: DaemonOptions): Daemon {
   const clock = options.clock ?? new SystemClock();
   const faults = options.faults ?? NoopFaultInjector;
   const config = options.config;
+
+  const selectedBackend = options.backend?.id ?? options.backendKind ?? "smol-local";
+  if (selectedBackend === "smol-local" && !PINNED_IMAGE_PATTERN.test(config.machineImage)) {
+    throw new Error(
+      "smol-local requires a digest-pinned machineImage (name@sha256:<64 lowercase hex>)",
+    );
+  }
 
   const journal = Journal.open({ stateRoot: config.stateRoot });
   const grant = ensureDevGrant(config.stateRoot);
@@ -186,9 +189,15 @@ export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
     process.env["SANDBOXD_STATE_ROOT"] ??
     `${process.env["HOME"] ?? "."}/.local/state/sandboxd`;
   const tcp = argv.includes("--tcp");
+  const machineImage = process.env["SANDBOXD_MACHINE_IMAGE"];
+  if (machineImage === undefined || !PINNED_IMAGE_PATTERN.test(machineImage)) {
+    throw new Error(
+      "SANDBOXD_MACHINE_IMAGE must be a digest-pinned OCI image (name@sha256:...)",
+    );
+  }
 
   const daemon = createDaemon({
-    config: createDaemonConfig({ stateRoot }),
+    config: createDaemonConfig({ stateRoot, machineImage }),
     ...(tcp ? { listen: { kind: "tcp" as const } } : {}),
   });
 
@@ -218,9 +227,9 @@ export function installShim(backend: SandboxBackend, machineName: string): strin
   const prefix = backend.guestPathPrefix(machineName);
   const guestPath = "/sbx-shim.sh";
   if (prefix === null) {
-    // A real guest: the shim is written in-guest by the backend adapter
-    // (implementation step 5b), which owns the transfer path.
-    return guestPath;
+    // Run the fixed script inline. This avoids assuming that a base-VM file is
+    // visible inside the persistent OCI overlay used by image machines.
+    return INLINE_SHIM;
   }
   const hostPath = join(prefix, "sbx-shim.sh");
   writeFileSync(hostPath, SHIM_TEXT, { mode: 0o700 });

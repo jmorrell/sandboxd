@@ -146,9 +146,16 @@ export type FinalCheckpointPolicy = (
  * does — it does not pretend a checkpoint was taken — but it is **not** the
  * final semantics and must be revisited at step 6.
  */
-export const DISCARDING_FINAL_CHECKPOINT_POLICY: FinalCheckpointPolicy = async () => ({
-  skipped: "discarded" as const,
-});
+export const DISCARDING_FINAL_CHECKPOINT_POLICY: FinalCheckpointPolicy = async (request) => {
+  // Expiry is best effort. Explicit destroy is safe by default: without a
+  // checkpoint implementation, leave the sandbox intact and fail.
+  if (request.discardWorkspace || request.reason === "expiry") {
+    return { skipped: "discarded" as const };
+  }
+  throw failure(createSandboxdError("backend-failure", { retryable: false }), {
+    internalReason: "checkpoint-not-implemented",
+  });
+};
 
 // --------------------------------------------------------------------------
 // Service
@@ -301,7 +308,6 @@ export class SandboxService {
       sessionId: null,
       fencingGeneration: null,
       params: {
-        resources: req.resources,
         ttlSeconds: req.ttlSeconds ?? null,
         ports: req.ports ?? [],
       },
@@ -319,9 +325,11 @@ export class SandboxService {
         try {
           await this.#backend.createMachine({
             machineName,
-            cpus: req.resources.cpus,
-            memoryMb: req.resources.memoryMb,
-            storageGb: req.resources.storageGb,
+            image: this.#config.machineImage,
+            network: this.#config.machineNetwork,
+            cpus: this.#config.resourceAllocation.cpus,
+            memoryMb: this.#config.resourceAllocation.memoryMb,
+            storageGb: this.#config.resourceAllocation.storageGb,
             ports:
               hostPort === null
                 ? []
@@ -349,9 +357,9 @@ export class SandboxService {
           sessionId,
           kind: "sandbox-created",
           detail: {
-            cpus: req.resources.cpus,
-            memoryMb: req.resources.memoryMb,
-            storageGb: req.resources.storageGb,
+            cpus: this.#config.resourceAllocation.cpus,
+            memoryMb: this.#config.resourceAllocation.memoryMb,
+            storageGb: this.#config.resourceAllocation.storageGb,
             hasPreview: wantsPreview,
             latencyMs: ctx.now - (loadSandboxRow(ctx.db, sessionId)?.created_at ?? ctx.now),
           },
@@ -468,7 +476,7 @@ export class SandboxService {
     // hostTotalMb − hostReserveMb (4096) − Σ memoryMb(admitted, non-destroyed)
     // >= requested memoryMb, else `host-capacity`."
     const headroomMb = this.#config.hostTotalMb - this.#config.hostReserveMb - totals.mb;
-    if (headroomMb < req.resources.memoryMb) {
+    if (headroomMb < this.#config.resourceAllocation.memoryMb) {
       throw failure(createSandboxdError("host-capacity"), {
         internalReason: "memory-reservation",
       });
@@ -509,9 +517,9 @@ export class SandboxService {
       displayName,
       machineName,
       ownerId,
-      req.resources.cpus,
-      req.resources.memoryMb,
-      req.resources.storageGb,
+      this.#config.resourceAllocation.cpus,
+      this.#config.resourceAllocation.memoryMb,
+      this.#config.resourceAllocation.storageGb,
       hostPort,
       guestPort,
       ttlSeconds,

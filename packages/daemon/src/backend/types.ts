@@ -36,6 +36,10 @@ export interface PortMapping {
 /** What `create` hands the backend. §7 supplies `machineName`. */
 export interface MachineSpec {
   readonly machineName: string;
+  /** Daemon-owned image selection; callers never supply this. */
+  readonly image: string;
+  /** Daemon-owned network policy. */
+  readonly network: "disabled" | "unrestricted";
   readonly cpus: number;
   readonly memoryMb: number;
   readonly storageGb: number;
@@ -60,7 +64,8 @@ export type MachineProbe = "running" | "stopped" | "missing";
  */
 export type ExecStreamEvent =
   | { readonly kind: "stdout" | "stderr"; readonly data: Uint8Array }
-  | { readonly kind: "exit"; readonly exitCode: number };
+  | { readonly kind: "exit"; readonly exitCode: number }
+  | { readonly kind: "error" };
 
 /** How a raw exec stream ended. */
 export interface ExecStreamOutcome {
@@ -99,6 +104,8 @@ export interface ExecOptions {
   readonly cwd?: string;
   /** Environment for the process. §9.1's denylist is enforced before this. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Passed to the local SDK; its timeout is the only effective hard bound. */
+  readonly timeoutSeconds?: number;
 }
 
 /**

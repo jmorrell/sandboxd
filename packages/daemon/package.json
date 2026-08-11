@@ -12,6 +12,7 @@
   "dependencies": {
     "@sandboxd/protocol": "*",
     "capnweb": "*",
+    "smolmachines": "^1.7.4",
     "ws": "^8.0.0",
     "zod": "^4.0.0"
   },

@@ -25,14 +25,11 @@ import {
 
 const BASE_CREATE = {
   operationId: VALID_OPERATION_ID,
-  resources: { cpus: 1, memoryMb: 1024, storageGb: 4 },
 } as const;
 
 describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
   it.each([
     ["the minimal form", BASE_CREATE],
-    ["the maximum resources (§12)", withField(BASE_CREATE, { resources: { cpus: 2, memoryMb: 3072, storageGb: 10 } })],
-    ["the minimum resources", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 256, storageGb: 1 } })],
     ["a 24 h ttl (§8.5 max)", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX })],
     ["a 1 s ttl", withField(BASE_CREATE, { ttlSeconds: 1 })],
     ["no ports", withField(BASE_CREATE, { ports: [] })],
@@ -43,16 +40,6 @@ describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
 
   it.each([
     ["missing operationId", without(BASE_CREATE, "operationId")],
-    ["missing resources", without(BASE_CREATE, "resources")],
-    ["cpus of 0", withField(BASE_CREATE, { resources: { cpus: 0, memoryMb: 1024, storageGb: 4 } })],
-    ["cpus of 3 (§12 max is 2)", withField(BASE_CREATE, { resources: { cpus: 3, memoryMb: 1024, storageGb: 4 } })],
-    ["fractional cpus", withField(BASE_CREATE, { resources: { cpus: 1.5, memoryMb: 1024, storageGb: 4 } })],
-    ["memoryMb over 3072", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 3073, storageGb: 4 } })],
-    ["memoryMb of 0", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 0, storageGb: 4 } })],
-    ["storageGb over 10", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 1024, storageGb: 11 } })],
-    ["storageGb of 0", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 1024, storageGb: 0 } })],
-    ["an unknown resource key", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 1024, storageGb: 4, gpus: 1 } })],
-    ["a missing resource key", withField(BASE_CREATE, { resources: { cpus: 1, memoryMb: 1024 } })],
     ["ttlSeconds over 24 h", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX + 1 })],
     ["ttlSeconds of 0", withField(BASE_CREATE, { ttlSeconds: 0 })],
     ["fractional ttlSeconds", withField(BASE_CREATE, { ttlSeconds: 1.5 })],
@@ -67,7 +54,7 @@ describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
     expectRejects(CreateSandboxRequestSchema, value);
   });
 
-  it("mirrors the §12 resource maxima", () => {
+  it("keeps resource bounds available for daemon configuration", () => {
     expect(SANDBOX_RESOURCE_BOUNDS.cpus.max).toBe(2);
     expect(SANDBOX_RESOURCE_BOUNDS.memoryMb.max).toBe(3072);
     expect(SANDBOX_RESOURCE_BOUNDS.storageGb.max).toBe(10);

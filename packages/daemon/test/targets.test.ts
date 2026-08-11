@@ -192,6 +192,7 @@ describe("restore (§8.6, §6 [R1-1])", () => {
       sessionId,
       operationId: "op-destroy",
       fencingGeneration: 1,
+      discardWorkspace: true,
     });
     expect(await codeOf(() => restore())).toBe("invalid-reference");
   });

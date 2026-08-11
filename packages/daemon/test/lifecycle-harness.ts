@@ -74,6 +74,7 @@ export interface LifecycleHarnessOptions {
   readonly ttlSecondsDefault?: number;
   readonly deleteMachineTimeoutMs?: number;
   readonly hostMemAvailableMb?: () => number;
+  readonly resourceAllocation?: { cpus: number; memoryMb: number; storageGb: number };
 }
 
 export interface LifecycleHarness {
@@ -122,6 +123,9 @@ function build(
     ...(options.deleteMachineTimeoutMs === undefined
       ? {}
       : { deleteMachineTimeoutMs: options.deleteMachineTimeoutMs }),
+    ...(options.resourceAllocation === undefined
+      ? {}
+      : { resourceAllocation: options.resourceAllocation }),
   });
 
   const service = new SandboxService({
@@ -185,7 +189,6 @@ export function createRequest(
 ): CreateSandboxRequest {
   return {
     operationId,
-    resources: { cpus: 2, memoryMb: 2048, storageGb: 10 },
     ...overrides,
   };
 }

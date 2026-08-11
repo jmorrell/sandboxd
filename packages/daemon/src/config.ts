@@ -43,8 +43,12 @@ export interface DaemonConfig {
   readonly maxSandboxes: number;
   /** §12: "current `MemAvailable` >= 2048 MiB ... secondary live-pressure check". */
   readonly minHostMemAvailableMb: number;
-  /** §12 per-sandbox maxima. */
-  readonly resourceMaxima: ResourceMaxima;
+  /** Resource allocation used for every sandbox; callers cannot override it. */
+  readonly resourceAllocation: ResourceMaxima;
+  /** Daemon-owned image passed to the backend. */
+  readonly machineImage: string;
+  /** Daemon-owned network policy passed to the backend. */
+  readonly machineNetwork: "disabled" | "unrestricted";
 
   // ---- §8.5 lifecycle -----------------------------------------------------
   /** §8.5: "default TTL 4 h". */
@@ -83,7 +87,7 @@ export const DAEMON_CONFIG_DEFAULTS = Object.freeze({
   hostReserveMb: 4096,
   maxSandboxes: 2,
   minHostMemAvailableMb: 2048,
-  resourceMaxima: Object.freeze({
+  resourceAllocation: Object.freeze({
     cpus: SANDBOX_RESOURCE_BOUNDS.cpus.max,
     memoryMb: SANDBOX_RESOURCE_BOUNDS.memoryMb.max,
     storageGb: SANDBOX_RESOURCE_BOUNDS.storageGb.max,
@@ -101,6 +105,8 @@ export const DAEMON_CONFIG_DEFAULTS = Object.freeze({
     max: PREVIEW_HOST_PORT_RANGE.max,
   }),
   minStateVolumeFreeBytes: GIB,
+  machineImage: "sandboxd-dev:unconfigured",
+  machineNetwork: "unrestricted" as const,
 } as const);
 
 /** Host memory in MiB, floored. */
@@ -123,10 +129,12 @@ export function createDaemonConfig(init: DaemonConfigInit): DaemonConfig {
     maxSandboxes: init.maxSandboxes ?? DAEMON_CONFIG_DEFAULTS.maxSandboxes,
     minHostMemAvailableMb:
       init.minHostMemAvailableMb ?? DAEMON_CONFIG_DEFAULTS.minHostMemAvailableMb,
-    resourceMaxima: Object.freeze({
-      ...DAEMON_CONFIG_DEFAULTS.resourceMaxima,
-      ...(init.resourceMaxima ?? {}),
+    resourceAllocation: Object.freeze({
+      ...DAEMON_CONFIG_DEFAULTS.resourceAllocation,
+      ...(init.resourceAllocation ?? {}),
     }),
+    machineImage: init.machineImage ?? DAEMON_CONFIG_DEFAULTS.machineImage,
+    machineNetwork: init.machineNetwork ?? DAEMON_CONFIG_DEFAULTS.machineNetwork,
     ttlSecondsDefault: init.ttlSecondsDefault ?? DAEMON_CONFIG_DEFAULTS.ttlSecondsDefault,
     ttlSecondsMax: init.ttlSecondsMax ?? DAEMON_CONFIG_DEFAULTS.ttlSecondsMax,
     deleteMachineTimeoutMs:

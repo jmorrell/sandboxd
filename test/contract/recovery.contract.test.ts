@@ -325,6 +325,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
         sessionId: created.sessionId,
         operationId: "op-destroy",
         fencingGeneration: 1,
+        discardWorkspace: true,
       }),
     );
     expect(sandboxState(created.sessionId)).toBe("destroying");
@@ -696,6 +697,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       sessionId: created.sessionId,
       operationId: "op-destroy",
       fencingGeneration: 1,
+      discardWorkspace: true,
     });
 
     // Not yet due.
@@ -765,6 +767,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
         sessionId: created.sessionId,
         operationId: "op-destroy",
         fencingGeneration: 1,
+        discardWorkspace: true,
       }),
     );
 

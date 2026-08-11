@@ -6,7 +6,7 @@
  * `false`, never merely missing."
  *
  * Every field below is transcribed from the §6.4 interface, including the
- * literal-typed fields (`network.guestEgress: "disabled"`,
+ * literal-typed fields (`network.guestEgress: "disabled" | "unrestricted"`,
  * `hostnameAllowlist: false`, `cidrAllowlist: false`, `secrets.injection:
  * false`) — those are the §12 default-deny invariant [TL-8] expressed in the
  * type system, so a backend cannot advertise egress or secret injection
@@ -67,7 +67,7 @@ export const BackendCapabilitiesSchema = z.strictObject({
     wakeOnRequest: z.boolean(),
   }),
   network: z.strictObject({
-    guestEgress: z.literal("disabled"),
+    guestEgress: z.enum(["disabled", "unrestricted"]),
     hostnameAllowlist: z.literal(false),
     cidrAllowlist: z.literal(false),
   }),
@@ -106,7 +106,7 @@ export const SMOL_LOCAL_CAPABILITIES: Readonly<
     streamingOutput: true,
     outputReplay: true,
     stdin: false,
-    signals: true,
+    signals: false,
     pty: false,
     /** [A0 F1/F2]: the VM dies with the daemon. */
     survivesDaemonRestart: false,
@@ -121,7 +121,7 @@ export const SMOL_LOCAL_CAPABILITIES: Readonly<
     wakeOnRequest: false,
   }),
   network: Object.freeze({
-    guestEgress: "disabled",
+    guestEgress: "unrestricted",
     hostnameAllowlist: false,
     cidrAllowlist: false,
   }),

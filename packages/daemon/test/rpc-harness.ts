@@ -65,6 +65,7 @@ async function build(
     config,
     clock,
     faults,
+    backendKind: "fake",
     ...(options.listen === undefined ? {} : { listen: options.listen }),
   });
   await daemon.start();
@@ -129,7 +130,6 @@ export async function createRpcHarness(
 export function createRequest(operationId: string, preview = false) {
   return {
     operationId,
-    resources: { cpus: 2, memoryMb: 2048, storageGb: 10 },
     ...(preview ? { ports: [{ guest: 8787 as const }] } : {}),
   };
 }

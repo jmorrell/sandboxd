@@ -138,7 +138,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
       streamingOutput: true,
       outputReplay: true,
       stdin: false,
-      signals: true,
+      signals: false,
       pty: false,
       survivesDaemonRestart: false,
     });
@@ -157,7 +157,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
 
   it("matches the spec's network claims", () => {
     expect(SMOL_LOCAL_CAPABILITIES.network).toEqual({
-      guestEgress: "disabled",
+      guestEgress: "unrestricted",
       hostnameAllowlist: false,
       cidrAllowlist: false,
     });

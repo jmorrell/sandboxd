@@ -84,7 +84,6 @@ export const TTL_SECONDS_DEFAULT = 14_400;
 
 export const CreateSandboxRequestSchema = z.strictObject({
   operationId: OperationIdSchema,
-  resources: SandboxResourceRequestSchema,
   /**
    * Optional: SPEC.md §8.5 gives a daemon-side default of 4 h and a maximum
    * of 24 h, so omission is meaningful and the default is not encoded here.

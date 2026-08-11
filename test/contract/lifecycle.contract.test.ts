@@ -121,6 +121,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
       sessionId: created.sessionId,
       operationId: "op-destroy",
       fencingGeneration: 1,
+      discardWorkspace: true,
     });
     expect(result.finalCheckpoint).toBeDefined();
 
@@ -136,6 +137,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
         sessionId: created.sessionId,
         operationId: "op-destroy-2",
         fencingGeneration: 1,
+        discardWorkspace: true,
       }),
     ).resolves.toBeDefined();
   });
@@ -149,6 +151,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
       sessionId: first.sessionId,
       operationId: "op-destroy",
       fencingGeneration: 1,
+      discardWorkspace: true,
     });
     await expect(h.service.create(OWNER, createRequest("op-3"))).resolves.toMatchObject({
       info: { state: "ready" },

@@ -37,7 +37,7 @@ import type {
 } from "@sandboxd/protocol";
 import { ExecRequestSchema, createSandboxdError } from "@sandboxd/protocol";
 
-import type { ExecStream, SandboxBackend } from "../backend/types.js";
+import type { ExecStream, ExecStreamEvent, SandboxBackend } from "../backend/types.js";
 import type { Clock, TimerHandle } from "../clock.js";
 import type { DaemonConfig } from "../config.js";
 import { SandboxdException, failure } from "../errors.js";
@@ -73,6 +73,12 @@ import { CommandSpool } from "./spool.js";
 
 /** §9.6: "<= 8 concurrent running commands" per sandbox. */
 export const MAX_RUNNING_COMMANDS = 8;
+/** The local smolmachines SDK permits only one active machine operation. */
+export const SMOL_LOCAL_MAX_RUNNING_COMMANDS = 1;
+
+export function maxConcurrentCommands(backend: Pick<SandboxBackend, "id">): number {
+  return backend.id === "smol-local" ? SMOL_LOCAL_MAX_RUNNING_COMMANDS : MAX_RUNNING_COMMANDS;
+}
 
 /** §9.6: "<= 100 commands/hour" per sandbox. */
 export const MAX_COMMANDS_PER_HOUR = 100;
@@ -161,6 +167,7 @@ interface LiveCommand {
   exitCode: number | null;
   cancelCause: CancelCause | null;
   killed: boolean;
+  readonly deadlineAt: number;
 }
 
 // --------------------------------------------------------------------------
@@ -286,6 +293,7 @@ export class CommandService implements CommandRuntime {
           argv: req.argv,
           cwd,
           env: req.env ?? {},
+          timeoutSeconds,
         });
         return { commandId };
       },
@@ -361,7 +369,7 @@ export class CommandService implements CommandRuntime {
     // replay returns a fresh ref for a command that is already running (or
     // long finished), and must not start a second pump.
     if (!outcome.replayed && launched !== null) {
-      this.#startPump(launched, timeoutSeconds);
+      this.#startPump(launched);
     }
     return outcome.value;
   }
@@ -374,9 +382,10 @@ export class CommandService implements CommandRuntime {
           WHERE session_id = ? AND state IN ('accepted', 'running', 'cancel_requested')`,
       )
       .get(sessionId) as { n: number };
-    if (running.n >= MAX_RUNNING_COMMANDS) {
+    const limit = maxConcurrentCommands(this.#backend);
+    if (running.n >= limit) {
       throw failure(
-        createSandboxdError("limit-exceeded", { details: { limit: MAX_RUNNING_COMMANDS } }),
+        createSandboxdError("limit-exceeded", { details: { limit } }),
         { internalReason: "concurrent-commands" },
       );
     }
@@ -402,6 +411,7 @@ export class CommandService implements CommandRuntime {
     argv: readonly string[];
     cwd: string;
     env: Readonly<Record<string, string>>;
+    timeoutSeconds: number;
   }): Promise<LaunchOutcome> {
     const bootId = await this.#backend.bootId(spec.machineName);
     if (bootId === null) {
@@ -411,6 +421,9 @@ export class CommandService implements CommandRuntime {
     }
 
     const handle = this.#backend.machineHandle(spec.machineName);
+    // The local SDK's timeout starts with the shim launch. Keep the durable
+    // deadline on the same clock so exit 124 classification cannot disagree.
+    const deadlineAt = this.#clock.now() + spec.timeoutSeconds * 1000;
     const stream = await handle.execStream(
       buildShimArgv({
         shimPath: this.#shimPath(spec.machineName),
@@ -421,7 +434,7 @@ export class CommandService implements CommandRuntime {
         argv: spec.argv,
         env: spec.env,
       }),
-      { cwd: spec.cwd },
+      { cwd: spec.cwd, timeoutSeconds: spec.timeoutSeconds },
     );
 
     // Consume stdout until the handshake line. §9.2: "the line is consumed,
@@ -433,6 +446,10 @@ export class CommandService implements CommandRuntime {
       const next = await iterator.next();
       if (next.done === true) break;
       const event = next.value;
+      if (event.kind === "error") {
+        await iterator.return?.();
+        break;
+      }
       if (event.kind === "stderr") {
         earlyStderr.push(event.data);
         continue;
@@ -449,6 +466,7 @@ export class CommandService implements CommandRuntime {
         bootId,
         stream,
         iterator,
+        deadlineAt,
         residualStdout: handshake.rest,
         earlyStderr,
       };
@@ -462,7 +480,7 @@ export class CommandService implements CommandRuntime {
   }
 
   /** Start consuming the stream and arm the §9.4 deadline. */
-  #startPump(launch: LaunchOutcome, timeoutSeconds: number): void {
+  #startPump(launch: LaunchOutcome): void {
     let resolveTerminal!: () => void;
     const terminal = new Promise<void>((resolve) => {
       resolveTerminal = resolve;
@@ -479,14 +497,17 @@ export class CommandService implements CommandRuntime {
       exitCode: null,
       cancelCause: null,
       killed: false,
+      deadlineAt: launch.deadlineAt,
     };
     this.#live.set(launch.commandId, live);
 
-    // §9.4 [rev-3]: "the deadline is `started_at + timeoutSeconds` on the
-    // injectable `Clock`, armed when `running` commits."
-    live.timeoutTimer = this.#clock.setTimer(timeoutSeconds * 1000, () => {
-      void this.#onTimeout(live);
-    });
+    // Match the deadline already passed to the SDK at launch.
+    live.timeoutTimer = this.#clock.setTimer(
+      Math.max(0, launch.deadlineAt - this.#clock.now()),
+      () => {
+        void this.#onTimeout(live);
+      },
+    );
 
     void this.#pump(live, launch).finally(() => {
       resolveTerminal();
@@ -506,6 +527,9 @@ export class CommandService implements CommandRuntime {
         const next = await launch.iterator.next();
         if (next.done === true) break;
         const event = next.value;
+        // The raw SDK emits an error event and then closes. Keep draining so
+        // the adapter can settle; terminal truth below remains "stream-lost".
+        if (event.kind === "error") continue;
         if (event.kind === "exit") {
           live.exitCode = event.exitCode;
           continue;
@@ -536,9 +560,29 @@ export class CommandService implements CommandRuntime {
     if (row === undefined) return;
     if (!NON_TERMINAL_COMMAND_STATES.has(row.state)) return;
 
+    if (live.cancelCause !== null) {
+      const mapped = CANCEL_TERMINAL[live.cancelCause];
+      this.#spool.commitTerminal({
+        commandId: live.commandId,
+        state: mapped.state,
+        event: { kind: "error", reasonCode: mapped.reason },
+        reasonCode: mapped.reason,
+      });
+      return;
+    }
+
     if (live.exitCode !== null) {
       // A durably observed exit. §9.3 never infers success without one.
       const exitCode = live.exitCode;
+      if (exitCode === 124 && this.#clock.now() >= live.deadlineAt) {
+        this.#spool.commitTerminal({
+          commandId: live.commandId,
+          state: "timeout",
+          event: { kind: "error", reasonCode: "timeout" },
+          reasonCode: "timeout",
+        });
+        return;
+      }
       this.#spool.commitTerminal({
         commandId: live.commandId,
         state: exitCode === 0 ? "succeeded" : "failed",
@@ -589,7 +633,7 @@ export class CommandService implements CommandRuntime {
         const live = this.#live.get(request.commandId);
         if (live !== undefined) {
           live.cancelCause = "user";
-          await this.#escalate(live, false);
+          if (this.#backend.id !== "smol-local") await this.#escalate(live, false);
         }
         return { commandId: request.commandId };
       },
@@ -612,6 +656,9 @@ export class CommandService implements CommandRuntime {
    * `cancel_requested`, which is exactly what §9.4 requires.
    */
   async #escalate(live: LiveCommand, killImmediately: boolean): Promise<boolean> {
+    if (this.#backend.id === "smol-local") {
+      return await this.#waitForTerminal(live, this.#config.stopSettleTimeoutMs);
+    }
     const pgid = await this.#readPgid(live);
     if (pgid === null) {
       // §9.4: "If signaling fails ... the command stays `cancel_requested`."
@@ -692,7 +739,7 @@ export class CommandService implements CommandRuntime {
           markCancelRequested(db, live.commandId, "timeout");
         }
       });
-      await this.#escalate(live, false);
+      if (this.#backend.id !== "smol-local") await this.#escalate(live, false);
     });
   }
 
@@ -763,9 +810,8 @@ interface LaunchOutcome {
   readonly machineName: string;
   readonly bootId: string;
   readonly stream: ExecStream;
-  readonly iterator: AsyncIterator<
-    { kind: "stdout" | "stderr"; data: Uint8Array } | { kind: "exit"; exitCode: number }
-  >;
+  readonly deadlineAt: number;
+  readonly iterator: AsyncIterator<ExecStreamEvent>;
   readonly residualStdout: Uint8Array;
   readonly earlyStderr: readonly Uint8Array[];
 }
