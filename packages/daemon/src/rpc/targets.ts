@@ -367,6 +367,20 @@ export class SessionRpcTarget extends RpcTarget {
       };
     });
   }
+
+  /** Start a managed command; `exec` remains a temporary PoC alias. */
+  startCommand(request: unknown): Promise<CreatedCommandResponse> {
+    return guard(this.#connection.calls, async () => {
+      const req = validate<ExecRequest>(ExecRequestSchema, request, "exec-request-invalid");
+      const created = await this.#target.startCommand(req);
+      const command = await this.#target.command(created.commandId);
+      return {
+        command: new CommandRpcTarget(this.#ctx, this.#connection, command),
+        commandRef: created.commandRef,
+        info: created.info,
+      };
+    });
+  }
 }
 
 /** §6: `CreatedCommand { command, commandRef, info }`. */
@@ -406,6 +420,11 @@ export class CommandRpcTarget extends RpcTarget {
 
   inspect(): Promise<CommandInfo> {
     return guard(this.#connection.calls, () => this.#target.inspect());
+  }
+
+  /** Wait for terminal state without requiring the caller to drain events. */
+  wait(): Promise<CommandInfo> {
+    return guard(this.#connection.calls, () => this.#target.wait());
   }
 
   /**

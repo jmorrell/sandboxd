@@ -210,6 +210,11 @@ export class SessionTarget {
     });
   }
 
+  /** Public name for the single asynchronous managed-command path. */
+  startCommand(request: ExecRequest): Promise<CreatedCommandRecord> {
+    return this.exec(request);
+  }
+
   #requireCommands(): CommandService {
     const commands = this.#ctx.commands;
     if (commands === undefined) {

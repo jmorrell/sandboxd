@@ -15,7 +15,7 @@
  */
 
 import type { CommandInfo, Permission } from "@sandboxd/protocol";
-import { createSandboxdError } from "@sandboxd/protocol";
+import { TERMINAL_COMMAND_STATES, createSandboxdError } from "@sandboxd/protocol";
 
 import { requireCommandRow, toCommandInfo } from "../commands/rows.js";
 import type { CommandService } from "../commands/service.js";
@@ -27,6 +27,7 @@ import type { TargetContext } from "./session-target.js";
 /** Which permission each §6 `Command` method requires. */
 export const COMMAND_PERMISSIONS = Object.freeze({
   inspect: "command.read",
+  wait: "command.read",
   events: "command.read",
   /** §8.7: "`cancel` is a write." */
   cancel: "command.cancel",
@@ -116,6 +117,29 @@ export class CommandTarget {
   async events(after: number): Promise<Subscription> {
     this.#require(COMMAND_PERMISSIONS.events);
     return this.#requireCommands().spool.subscribe(this.#state.commandId, after);
+  }
+
+  /** Wait for the durable terminal event, then return the authoritative row. */
+  async wait(): Promise<CommandInfo> {
+    this.#require(COMMAND_PERMISSIONS.wait);
+    const initial = await this.inspect();
+    if ((TERMINAL_COMMAND_STATES as readonly string[]).includes(initial.state)) return initial;
+
+    // Start at the current tail rather than replaying output merely to wait.
+    // The inspect-before-subscribe race is safe because spool events are
+    // durable and subscriptions close only after delivering a terminal one.
+    const subscription = this.#requireCommands().spool.subscribe(
+      this.#state.commandId,
+      initial.nextSequence - 1,
+    );
+    try {
+      for await (const event of subscription.events) {
+        if (event.kind === "exit" || event.kind === "error") break;
+      }
+    } finally {
+      subscription.cancel();
+    }
+    return await this.inspect();
   }
 
   /** §6, §9.4. §8.7: "`cancel` is a write." */

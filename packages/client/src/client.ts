@@ -51,6 +51,8 @@ import { newWebSocketRpcSession } from "capnweb";
 
 export interface ClientCommand {
   inspect(): Promise<CommandInfo>;
+  /** Wait until the command reaches a terminal state. */
+  wait(): Promise<CommandInfo>;
   /** §6: `events({ after })`. Cap'n Web streams this with flow control. */
   events(options: { after: number }): Promise<ReadableStream<CommandEvent>>;
   /** §6, §9.4. §8.7 makes this a write, so a stale ref is `fenced`. */
@@ -65,7 +67,9 @@ export interface ClientCreatedCommand {
 
 export interface ClientSession {
   inspect(): Promise<SandboxInfo>;
-  /** §6: `exec(req: ExecRequest)`. §9.1's bounds are the schema's. */
+  /** Start a managed command and return its handle after launch. */
+  startCommand(request: ExecRequest): Promise<ClientCreatedCommand>;
+  /** @deprecated Use `startCommand`. */
   exec(request: ExecRequest): Promise<ClientCreatedCommand>;
   stop(operationId: string): Promise<SandboxInfo>;
   start(operationId: string): Promise<SandboxInfo>;

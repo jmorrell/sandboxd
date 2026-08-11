@@ -74,6 +74,8 @@ export type RestoredTarget =
 /** SPEC.md §6. */
 export interface SandboxSession {
   inspect(): Promise<SandboxInfo>;
+  startCommand(req: ExecRequest): Promise<CreatedCommand>;
+  /** @deprecated Use `startCommand`; retained during the PoC transition. */
   exec(req: ExecRequest): Promise<CreatedCommand>;
   /** Must belong to THIS session [R1-2]. */
   command(commandId: string): Promise<Command>;
@@ -96,6 +98,8 @@ export interface SandboxSession {
 /** SPEC.md §6. */
 export interface Command {
   inspect(): Promise<CommandInfo>;
+  /** Wait until the command reaches a terminal state. */
+  wait(): Promise<CommandInfo>;
   events(opts: CommandEventsOptions): Promise<ReadableStream<CommandEvent>>;
   cancel(operationId: string): Promise<CommandInfo>;
 }
