@@ -1,10 +1,10 @@
 /**
  * The command runtime. SPEC.md §9 in full, §8.3, §8.4 pass 2.
  *
- * Everything a command does is layered on `SandboxBackend.execStream`'s raw
- * primitive (§3 F3/F5), so this module ports from `FakeBackend` to
- * `SmolLocalBackend` unchanged: the shim, the handshake, the sequencing, the
- * escalation and every state transition are daemon-side.
+ * User commands are detached managed jobs. Short backend calls install and
+ * launch a fixed guest runner, read its atomic state and immutable output
+ * chunks, acknowledge copied chunks, and request cancellation. A running
+ * user process never occupies the embedded SDK operation queue.
  *
  * ## The two truths this module exists to keep
  *
@@ -14,19 +14,18 @@
  *   closure without a durably observed exit → `interrupted` (known cause) or
  *   `outcome-unknown`; **never inferred success**." No path here writes a
  *   terminal state outside `CommandSpool.commitTerminal`.
- * - **§9.4 honesty.** "If signaling fails or the stream survives SIGKILL, the
- *   command stays `cancel_requested` — the spec deliberately claims **no**
- *   stronger mechanism." Nothing here escalates past SIGKILL or pretends a
- *   command died.
+ * - **§9.4 honesty.** A command becomes terminal only after a valid runner
+ *   snapshot reports its result, or after the runner itself is confirmed
+ *   gone. Signaling alone is never treated as proof of death.
  *
  * ## In-memory runtime state (§3 F1/F2)
  *
- * The live stream, its pump and its timeout timer exist only in this process.
- * "Timers are never persisted: a restart interrupts or terminalizes every
- * non-settled command anyway (§8.4 pass 2)."
+ * Poll cursors and timers exist only in this process. A daemon restart kills
+ * the local VM, and recovery terminalizes non-settled commands (§8.4 pass 2).
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
 
 import type {
   CancelCause,
@@ -37,7 +36,7 @@ import type {
 } from "@sandboxd/protocol";
 import { ExecRequestSchema, createSandboxdError } from "@sandboxd/protocol";
 
-import type { ExecStream, ExecStreamEvent, SandboxBackend } from "../backend/types.js";
+import type { SandboxBackend } from "../backend/types.js";
 import type { Clock, TimerHandle } from "../clock.js";
 import type { DaemonConfig } from "../config.js";
 import { SandboxdException, failure } from "../errors.js";
@@ -55,15 +54,25 @@ import { assertAdmissible } from "../sandboxes/state-machine.js";
 import { SessionMutex } from "../sessions/mutex.js";
 import type { CommandRow } from "./rows.js";
 import { requireCommandRow, toCommandInfo } from "./rows.js";
+import { DEFAULT_CWD, buildKillArgv } from "./shim.js";
 import {
-  DEFAULT_CWD,
-  PIDFILE_DIR,
-  buildKillArgv,
-  buildShimArgv,
-  parsePidfile,
-  pidfilePath,
-  readHandshake,
-} from "./shim.js";
+  JOB_PROTOCOL_VERSION,
+  JOB_RUNNER_PATH,
+  JOB_RUNNER_TEXT,
+  JOB_UNACKED_OUTPUT_BYTES,
+  buildFakeJobLaunchArgv,
+  buildSmolJobLaunchArgv,
+  encodeJobRequest,
+  jobAckPath,
+  jobCancelPath,
+  jobDirectory,
+  jobEventPath,
+  jobRequestPath,
+  jobStatePath,
+  parseJobEvent,
+  parseJobState,
+  type JobState,
+} from "./job-runner.js";
 import type { TerminalEvent } from "./spool.js";
 import { CommandSpool } from "./spool.js";
 
@@ -74,7 +83,7 @@ import { CommandSpool } from "./spool.js";
 /** §9.6: "<= 8 concurrent running commands" per sandbox. */
 export const MAX_RUNNING_COMMANDS = 8;
 /** The local smolmachines SDK permits only one active machine operation. */
-export const SMOL_LOCAL_MAX_RUNNING_COMMANDS = 1;
+export const SMOL_LOCAL_MAX_RUNNING_COMMANDS = MAX_RUNNING_COMMANDS;
 
 export function maxConcurrentCommands(backend: Pick<SandboxBackend, "id">): number {
   return backend.id === "smol-local" ? SMOL_LOCAL_MAX_RUNNING_COMMANDS : MAX_RUNNING_COMMANDS;
@@ -160,11 +169,14 @@ interface LiveCommand {
   readonly sessionId: string;
   readonly machineName: string;
   readonly bootId: string;
-  readonly stream: ExecStream;
   /** Resolves once the terminal transaction has committed. Never rejects. */
   readonly terminal: Promise<void>;
   timeoutTimer: TimerHandle | null;
-  exitCode: number | null;
+  pollTimer: ReturnType<typeof setTimeout> | null;
+  polling: boolean;
+  guestSequence: number;
+  quietPolls: number;
+  readonly nonce: string;
   cancelCause: CancelCause | null;
   killed: boolean;
   readonly deadlineAt: number;
@@ -183,8 +195,6 @@ export interface CommandServiceDeps {
   readonly faults?: FaultInjector;
   readonly spool?: CommandSpool;
   readonly newCommandId: () => string;
-  /** Absolute host path of the §9.2 shim script, per machine. */
-  readonly shimPath: (machineName: string) => string;
 }
 
 export class CommandService implements CommandRuntime {
@@ -196,7 +206,6 @@ export class CommandService implements CommandRuntime {
   readonly #env: OperationEnv;
   readonly #spool: CommandSpool;
   readonly #newCommandId: () => string;
-  readonly #shimPath: (machineName: string) => string;
   readonly #live = new Map<string, LiveCommand>();
   #closed = false;
 
@@ -214,7 +223,6 @@ export class CommandService implements CommandRuntime {
     };
     this.#spool = deps.spool ?? new CommandSpool({ journal: deps.journal, clock: deps.clock });
     this.#newCommandId = deps.newCommandId;
-    this.#shimPath = deps.shimPath;
   }
 
   get spool(): CommandSpool {
@@ -421,65 +429,70 @@ export class CommandService implements CommandRuntime {
     }
 
     const handle = this.#backend.machineHandle(spec.machineName);
-    // The local SDK's timeout starts with the shim launch. Keep the durable
-    // deadline on the same clock so exit 124 classification cannot disagree.
     const deadlineAt = this.#clock.now() + spec.timeoutSeconds * 1000;
-    const stream = await handle.execStream(
-      buildShimArgv({
-        shimPath: this.#shimPath(spec.machineName),
+    const nonce = randomBytes(24).toString("hex");
+    const jobDir = this.#resolveGuestPath(spec.machineName, jobDirectory(spec.commandId));
+    const runnerPath = this.#resolveGuestPath(spec.machineName, JOB_RUNNER_PATH);
+    const requestPath = this.#resolveGuestPath(spec.machineName, jobRequestPath(spec.commandId));
+    const statePath = this.#resolveGuestPath(spec.machineName, jobStatePath(spec.commandId));
+
+    const mkdir = await handle.exec(["/bin/mkdir", "-p", `${jobDir}/events`], {
+      timeoutSeconds: 10,
+    });
+    if (mkdir.exitCode !== 0) throw launchFailure();
+    await handle.writeFile(JOB_RUNNER_PATH, new TextEncoder().encode(JOB_RUNNER_TEXT), 0o700);
+    await handle.writeFile(
+      jobRequestPath(spec.commandId),
+      encodeJobRequest({
+        version: JOB_PROTOCOL_VERSION,
         commandId: spec.commandId,
+        nonce,
         bootId,
-        pidfileDir: this.#resolveGuestPath(spec.machineName, PIDFILE_DIR),
-        pidfilePath: this.#resolveGuestPath(spec.machineName, pidfilePath(spec.commandId)),
         argv: spec.argv,
+        cwd: spec.cwd,
+        executionCwd: this.#resolveGuestPath(spec.machineName, spec.cwd),
+        workspaceRoot: this.#resolveGuestPath(spec.machineName, DEFAULT_CWD),
         env: spec.env,
+        timeoutMs: spec.timeoutSeconds * 1000,
+        maxUnackedOutputBytes: JOB_UNACKED_OUTPUT_BYTES,
+        verifyKernelBootId: this.#backend.id !== "fake",
       }),
-      { cwd: spec.cwd, timeoutSeconds: spec.timeoutSeconds },
+      0o600,
     );
 
-    // Consume stdout until the handshake line. §9.2: "the line is consumed,
-    // not spooled".
-    const iterator = stream.events[Symbol.asyncIterator]();
-    let buffered: Uint8Array = new Uint8Array(0);
-    const earlyStderr: Uint8Array[] = [];
-    for (;;) {
-      const next = await iterator.next();
-      if (next.done === true) break;
-      const event = next.value;
-      if (event.kind === "error") {
-        await iterator.return?.();
-        break;
-      }
-      if (event.kind === "stderr") {
-        earlyStderr.push(event.data);
-        continue;
-      }
-      if (event.kind === "exit") break;
-      buffered = concat(buffered, event.data);
-      const handshake = readHandshake(buffered, spec.commandId);
-      if (handshake.kind === "pending") continue;
-      if (handshake.kind === "mismatch") break;
-      return {
+    let launchArgv = this.#backend.id === "fake"
+      ? buildFakeJobLaunchArgv(spec.commandId, process.execPath, {
+          runnerPath,
+          requestPath,
+          statePath,
+        })
+      : buildSmolJobLaunchArgv(spec.commandId);
+    const result = await handle.exec(launchArgv, { timeoutSeconds: 12 });
+    if (result.exitCode !== 0) throw launchFailure();
+    let state: JobState;
+    try {
+      state = parseJobState(await handle.readFile(jobStatePath(spec.commandId)), {
         commandId: spec.commandId,
-        sessionId: spec.sessionId,
-        machineName: spec.machineName,
+        nonce,
         bootId,
-        stream,
-        iterator,
-        deadlineAt,
-        residualStdout: handshake.rest,
-        earlyStderr,
-      };
+      });
+    } catch {
+      throw launchFailure();
     }
-
-    // §9.2: no handshake — a failed launch, never `outcome-unknown`.
-    stream.close();
-    throw failure(createSandboxdError("backend-failure", { retryable: false }), {
-      internalReason: "launch-failed",
-    });
+    if (state.state === "terminal" && state.terminal.kind === "error" && state.terminal.reason === "launch-failed") {
+      throw launchFailure();
+    }
+    return {
+      commandId: spec.commandId,
+      sessionId: spec.sessionId,
+      machineName: spec.machineName,
+      bootId,
+      nonce,
+      deadlineAt,
+    };
   }
 
-  /** Start consuming the stream and arm the §9.4 deadline. */
+  /** Start polling the detached job and arm the daemon-side deadline backup. */
   #startPump(launch: LaunchOutcome): void {
     let resolveTerminal!: () => void;
     const terminal = new Promise<void>((resolve) => {
@@ -491,10 +504,13 @@ export class CommandService implements CommandRuntime {
       sessionId: launch.sessionId,
       machineName: launch.machineName,
       bootId: launch.bootId,
-      stream: launch.stream,
       terminal,
       timeoutTimer: null,
-      exitCode: null,
+      pollTimer: null,
+      polling: false,
+      guestSequence: 1,
+      quietPolls: 0,
+      nonce: launch.nonce,
       cancelCause: null,
       killed: false,
       deadlineAt: launch.deadlineAt,
@@ -509,46 +525,97 @@ export class CommandService implements CommandRuntime {
       },
     );
 
-    void this.#pump(live, launch).finally(() => {
-      resolveTerminal();
-    });
+    this.#schedulePoll(live, 0, resolveTerminal);
   }
 
-  async #pump(live: LiveCommand, launch: LaunchOutcome): Promise<void> {
-    if (launch.residualStdout.byteLength > 0) {
-      this.#spool.append(live.commandId, "stdout", launch.residualStdout);
-    }
-    for (const chunk of launch.earlyStderr) {
-      this.#spool.append(live.commandId, "stderr", chunk);
-    }
+  #schedulePoll(live: LiveCommand, delayMs: number, resolveTerminal: () => void): void {
+    if (this.#closed || !this.#live.has(live.commandId)) return;
+    if (live.pollTimer !== null) clearTimeout(live.pollTimer);
+    live.pollTimer = setTimeout(() => {
+      live.pollTimer = null;
+      void this.#poll(live, resolveTerminal);
+    }, delayMs);
+    live.pollTimer.unref?.();
+  }
 
+  async #poll(live: LiveCommand, resolveTerminal: () => void): Promise<void> {
+    if (live.polling || this.#closed || !this.#live.has(live.commandId)) return;
+    live.polling = true;
+    let changed = false;
     try {
-      for (;;) {
-        const next = await launch.iterator.next();
-        if (next.done === true) break;
-        const event = next.value;
-        // The raw SDK emits an error event and then closes. Keep draining so
-        // the adapter can settle; terminal truth below remains "stream-lost".
-        if (event.kind === "error") continue;
-        if (event.kind === "exit") {
-          live.exitCode = event.exitCode;
-          continue;
-        }
-        this.#spool.append(live.commandId, event.kind, event.data);
+      const handle = this.#backend.machineHandle(live.machineName);
+      const state = parseJobState(await handle.readFile(jobStatePath(live.commandId)), {
+        commandId: live.commandId,
+        nonce: live.nonce,
+        bootId: live.bootId,
+      });
+      if (state.earliestEvent > live.guestSequence) throw new Error("job output gap");
+      while (live.guestSequence < state.nextEvent) {
+        const chunk = parseJobEvent(
+          await handle.readFile(jobEventPath(live.commandId, live.guestSequence)),
+        );
+        this.#spool.append(live.commandId, chunk.kind, chunk.data);
+        live.guestSequence += 1;
+        changed = true;
       }
-      await live.stream.settled;
+      if (changed) {
+        await handle.writeFile(
+          jobAckPath(live.commandId),
+          new TextEncoder().encode(JSON.stringify({
+            version: JOB_PROTOCOL_VERSION,
+            nonce: live.nonce,
+            sequence: live.guestSequence - 1,
+          })),
+          0o600,
+        );
+      }
+      if (state.state === "terminal") {
+        this.#commitTerminal(live, state);
+        if (live.timeoutTimer !== null) this.#clock.clearTimer(live.timeoutTimer);
+        this.#live.delete(live.commandId);
+        resolveTerminal();
+        return;
+      }
+      if (!changed && live.quietPolls >= 8) {
+        const probe = await handle.exec(["/bin/kill", "-0", String(state.runner.pid)], {
+          timeoutSeconds: 10,
+        });
+        if (probe.exitCode !== 0) {
+          // Close the race where the runner replaced state immediately before
+          // exiting: one final state read wins over the liveness probe.
+          const finalState = parseJobState(await handle.readFile(jobStatePath(live.commandId)), {
+            commandId: live.commandId,
+            nonce: live.nonce,
+            bootId: live.bootId,
+          });
+          const terminalState: Extract<JobState, { state: "terminal" }> =
+            finalState.state === "terminal"
+              ? finalState
+              : {
+                  ...finalState,
+                  state: "terminal",
+                  terminal: { kind: "error", reason: "stream-lost" },
+                };
+          this.#commitTerminal(live, terminalState);
+          if (live.timeoutTimer !== null) this.#clock.clearTimer(live.timeoutTimer);
+          this.#live.delete(live.commandId);
+          resolveTerminal();
+          return;
+        }
+      }
     } catch {
-      // A broken stream is indistinguishable from one that ended; §9.3 decides
-      // the outcome from whether an exit was durably observed, not from this.
+      // A transient management failure is retried. Stop/cancel remains honest
+      // because terminal state is committed only from a valid runner snapshot.
     } finally {
-      this.#commitTerminal(live);
-      if (live.timeoutTimer !== null) this.#clock.clearTimer(live.timeoutTimer);
-      this.#live.delete(live.commandId);
+      live.polling = false;
     }
+    live.quietPolls = changed ? 0 : live.quietPolls + 1;
+    const delay = changed ? 50 : live.quietPolls < 3 ? 100 : live.quietPolls < 8 ? 250 : 500;
+    this.#schedulePoll(live, delay, resolveTerminal);
   }
 
   /** §9.3's single terminal transaction. */
-  #commitTerminal(live: LiveCommand): void {
+  #commitTerminal(live: LiveCommand, state: Extract<JobState, { state: "terminal" }>): void {
     // A pump can outlive the journal at shutdown (§3 F1: the daemon dying is
     // the normal end of every command). There is nothing to record then —
     // §8.4 pass 2 terminalizes the row on the next start.
@@ -571,18 +638,8 @@ export class CommandService implements CommandRuntime {
       return;
     }
 
-    if (live.exitCode !== null) {
-      // A durably observed exit. §9.3 never infers success without one.
-      const exitCode = live.exitCode;
-      if (exitCode === 124 && this.#clock.now() >= live.deadlineAt) {
-        this.#spool.commitTerminal({
-          commandId: live.commandId,
-          state: "timeout",
-          event: { kind: "error", reasonCode: "timeout" },
-          reasonCode: "timeout",
-        });
-        return;
-      }
+    if (state.terminal.kind === "exit") {
+      const exitCode = state.terminal.exitCode;
       this.#spool.commitTerminal({
         commandId: live.commandId,
         state: exitCode === 0 ? "succeeded" : "failed",
@@ -591,11 +648,12 @@ export class CommandService implements CommandRuntime {
       });
       return;
     }
-
-    const mapped =
-      live.cancelCause === null
-        ? { state: "interrupted" as const, reason: "stream-lost" as const }
-        : CANCEL_TERMINAL[live.cancelCause];
+    const reason = state.terminal.reason === "output-limit" ? "stream-lost" : state.terminal.reason;
+    const mapped = reason === "timeout"
+      ? { state: "timeout" as const, reason: "timeout" as const }
+      : reason === "canceled"
+        ? { state: "canceled" as const, reason: "canceled" as const }
+        : { state: "interrupted" as const, reason: "stream-lost" as const };
     this.#spool.commitTerminal({
       commandId: live.commandId,
       state: mapped.state,
@@ -633,7 +691,7 @@ export class CommandService implements CommandRuntime {
         const live = this.#live.get(request.commandId);
         if (live !== undefined) {
           live.cancelCause = "user";
-          if (this.#backend.id !== "smol-local") await this.#escalate(live, false);
+          await this.#escalate(live, false);
         }
         return { commandId: request.commandId };
       },
@@ -656,9 +714,7 @@ export class CommandService implements CommandRuntime {
    * `cancel_requested`, which is exactly what §9.4 requires.
    */
   async #escalate(live: LiveCommand, killImmediately: boolean): Promise<boolean> {
-    if (this.#backend.id === "smol-local") {
-      return await this.#waitForTerminal(live, this.#config.stopSettleTimeoutMs);
-    }
+    await this.#writeCancel(live);
     const pgid = await this.#readPgid(live);
     if (pgid === null) {
       // §9.4: "If signaling fails ... the command stays `cancel_requested`."
@@ -683,14 +739,33 @@ export class CommandService implements CommandRuntime {
     return prefix === null ? guestPath : `${prefix}${guestPath}`;
   }
 
-  /** §9.4: the strict pidfile parse, against the machine's current bootId. */
+  /** Read the nonce/boot-bound child process group from runner state. */
   async #readPgid(live: LiveCommand): Promise<number | null> {
     try {
-      const { readFileSync } = await import("node:fs");
-      const path = this.#resolveGuestPath(live.machineName, pidfilePath(live.commandId));
-      return parsePidfile(readFileSync(path, "utf8"), live.bootId);
+      const state = parseJobState(
+        await this.#backend.machineHandle(live.machineName).readFile(jobStatePath(live.commandId)),
+        { commandId: live.commandId, nonce: live.nonce, bootId: live.bootId },
+      );
+      return state.child?.pid ?? null;
     } catch {
       return null;
+    }
+  }
+
+  async #writeCancel(live: LiveCommand): Promise<void> {
+    try {
+      await this.#backend.machineHandle(live.machineName).writeFile(
+        jobCancelPath(live.commandId),
+        new TextEncoder().encode(JSON.stringify({
+          version: JOB_PROTOCOL_VERSION,
+          nonce: live.nonce,
+          cause: live.cancelCause ?? "user",
+        })),
+        0o600,
+      );
+    } catch {
+      // The direct signal path below may still work; terminal truth remains
+      // pending until polling observes the runner's terminal state.
     }
   }
 
@@ -699,9 +774,7 @@ export class CommandService implements CommandRuntime {
       // §9.4: through an exec with argv, so the path is identical on a real
       // guest — never a host `kill(2)` the daemon could only reach in the fake.
       const handle = this.#backend.machineHandle(live.machineName);
-      const stream = await handle.execStream(buildKillArgv(pgid, signal));
-      for await (const event of stream.events) void event;
-      await stream.settled;
+      await handle.exec(buildKillArgv(pgid, signal), { timeoutSeconds: 10 });
     } catch {
       // §9.4: signalling failure is not an error the caller can act on; the
       // command's state stays truthful.
@@ -739,7 +812,7 @@ export class CommandService implements CommandRuntime {
           markCancelRequested(db, live.commandId, "timeout");
         }
       });
-      if (this.#backend.id !== "smol-local") await this.#escalate(live, false);
+      await this.#escalate(live, false);
     });
   }
 
@@ -793,7 +866,7 @@ export class CommandService implements CommandRuntime {
     this.#closed = true;
     for (const live of this.#live.values()) {
       if (live.timeoutTimer !== null) this.#clock.clearTimer(live.timeoutTimer);
-      live.stream.close();
+      if (live.pollTimer !== null) clearTimeout(live.pollTimer);
     }
     this.#live.clear();
     this.#spool.close();
@@ -809,11 +882,8 @@ interface LaunchOutcome {
   readonly sessionId: string;
   readonly machineName: string;
   readonly bootId: string;
-  readonly stream: ExecStream;
+  readonly nonce: string;
   readonly deadlineAt: number;
-  readonly iterator: AsyncIterator<ExecStreamEvent>;
-  readonly residualStdout: Uint8Array;
-  readonly earlyStderr: readonly Uint8Array[];
 }
 
 const NON_TERMINAL_COMMAND_STATES: ReadonlySet<string> = new Set([
@@ -877,15 +947,14 @@ export function commitTerminalRow(
   );
 }
 
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
-  const out = new Uint8Array(a.byteLength + b.byteLength);
-  out.set(a, 0);
-  out.set(b, a.byteLength);
-  return out;
-}
-
 function asJson(value: unknown): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject;
+}
+
+function launchFailure(): SandboxdException {
+  return failure(createSandboxdError("backend-failure", { retryable: false }), {
+    internalReason: "launch-failed",
+  });
 }
 
 interface CommandRefDescriptor {

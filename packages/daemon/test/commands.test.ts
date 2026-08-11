@@ -13,7 +13,8 @@ import {
   MAX_RUNNING_COMMANDS,
   SIGTERM_GRACE_MS,
 } from "../src/commands/service.js";
-import { HANDSHAKE_PREFIX, parsePidfile, pidfilePath, readHandshake } from "../src/commands/shim.js";
+import { HANDSHAKE_PREFIX, parsePidfile, readHandshake } from "../src/commands/shim.js";
+import { jobStatePath, parseJobState } from "../src/commands/job-runner.js";
 import type { CommandHarness } from "./command-harness.js";
 import { BUSY_LOOP, OWNER, SIGTERM_IGNORING, createCommandHarness } from "./command-harness.js";
 
@@ -77,16 +78,16 @@ describe("shim and handshake (§9.2)", () => {
     expect(terminal.exit_code).toBe(0);
     expect(h.outputText(created.commandId)).toBe("hi\n");
 
-    // The pidfile the shim wrote parses, and its bootId matches the machine's.
-    const prefix = h.backend.guestPathPrefix(h.row(created.commandId).session_id);
-    void prefix;
+    // The runner records a signalable child group and the current boot ID.
     const machine = h.journal.queryOne<{ machine_name: string }>(
       `SELECT machine_name FROM sandboxes WHERE session_id = ?`,
       h.sessionId,
     )!;
-    const pidPath = `${h.backend.guestPathPrefix(machine.machine_name)}${pidfilePath(created.commandId)}`;
+    const statePath = `${h.backend.guestPathPrefix(machine.machine_name)}${jobStatePath(created.commandId)}`;
     const bootId = await h.backend.bootId(machine.machine_name);
-    expect(parsePidfile(readFileSync(pidPath, "utf8"), bootId!)).toBeGreaterThan(1);
+    const state = parseJobState(readFileSync(statePath, "utf8"));
+    expect(state.bootId).toBe(bootId);
+    expect(state.child?.pid).toBeGreaterThan(1);
   });
 
   it("applies the user environment without letting argv[0] forge one (§9.1 [R1-10])", async () => {
@@ -99,10 +100,7 @@ describe("shim and handshake (§9.2)", () => {
 
     // §9.1 denylists PATH; an argv[0] shaped like an assignment must not
     // sneak past `env` and reinstate it.
-    const forged = await h.exec(["PATH=/nonexistent", "true"]);
-    const row = await h.waitTerminal(forged.commandId);
-    expect(row.state).toBe("failed");
-    expect(row.exit_code).toBeGreaterThan(0);
+    expect(await codeOf(h.exec(["PATH=/nonexistent", "true"]))).toBe("backend-failure");
   });
 
   it("fails the launch when the stream ends before the handshake (§9.2)", async () => {
@@ -124,9 +122,9 @@ describe("shim and handshake (§9.2)", () => {
     expect(operation?.state).not.toBe("outcome-unknown");
   });
 
-  it("fails the launch when the stream produces output but no handshake (§9.2)", async () => {
-    h = await createCommandHarness({ brokenShim: true });
-    expect(await codeOf(h.exec(["/bin/sh", "-c", "true"]))).toBe("backend-failure");
+  it("fails the launch when the runner cannot spawn argv[0] (§9.2)", async () => {
+    h = await createCommandHarness();
+    expect(await codeOf(h.exec(["/definitely/not/a/program"]))).toBe("backend-failure");
 
     const row = h.journal.queryOne<{ state: string; reason_code: string | null }>(
       `SELECT state, reason_code FROM commands ORDER BY created_at DESC LIMIT 1`,
@@ -138,8 +136,7 @@ describe("shim and handshake (§9.2)", () => {
       `SELECT state FROM operations WHERE kind = 'exec' ORDER BY created_at DESC LIMIT 1`,
     );
     expect(operation?.state).toBe("failed");
-    // Nothing was spooled: the handshake window's bytes are consumed, and a
-    // launch that never handshook has no output to attribute.
+    // Nothing was spooled because the user process never started.
     expect(h.outputText(row === undefined ? "" : (h!.journal.queryOne<{ command_id: string }>(
       `SELECT command_id FROM commands ORDER BY created_at DESC LIMIT 1`,
     )!.command_id))).toBe("");
@@ -435,41 +432,25 @@ describe("stop-order (§9.4)", () => {
     expect(h.row(created.commandId).state).toBe("cancel_requested");
   });
 
-  it("escalates on a second stop with a new operationId (§9.4)", async () => {
+  it("stops a detached TERM-ignoring job without wedging the SDK (§9.4)", async () => {
     h = await createCommandHarness();
     const created = await h.exec(SIGTERM_IGNORING);
     await h.waitFor(() => h!.outputText(created.commandId).includes("ready"));
-    h.backend.setStreamSettleHold(true);
-
-    const first = h.sandboxes.stop({
+    const stopping = h.sandboxes.stop({
       ownerId: OWNER,
       sessionId: h.sessionId,
       operationId: "op-stop-1",
       fencingGeneration: 1,
     });
     await h.waitFor(() => h!.row(created.commandId).state === "cancel_requested");
-    let firstDone = false;
-    void first.catch(() => undefined).then(() => {
-      firstDone = true;
+    let done = false;
+    void stopping.catch(() => undefined).then(() => {
+      done = true;
     });
-    await h.advanceUntil(() => firstDone, SIGTERM_GRACE_MS);
-    expect(await codeOf(first)).toBe("limit-exceeded");
-
-    // The second attempt sees a command already in `cancel_requested` for this
-    // cause and starts from SIGKILL.
-    h.backend.setStreamSettleHold(false);
-    const second = h.sandboxes.stop({
-      ownerId: OWNER,
-      sessionId: h.sessionId,
-      operationId: "op-stop-2",
-      fencingGeneration: 1,
-    });
-    let secondDone = false;
-    void second.catch(() => undefined).then(() => {
-      secondDone = true;
-    });
-    await h.advanceUntil(() => secondDone, SIGTERM_GRACE_MS);
-    await second;
+    // Advance in small steps so the real guest runner gets a chance to write
+    // terminal state between the injected daemon deadlines.
+    await h.advanceUntil(() => done, 50);
+    await stopping;
 
     const row = await h.waitTerminal(created.commandId);
     expect(row.state).toBe("interrupted");
@@ -482,6 +463,21 @@ describe("stop-order (§9.4)", () => {
 // --------------------------------------------------------------------------
 
 describe("aggregate limits (§9.6)", () => {
+  it("runs a second command and polls output while the first remains live", async () => {
+    h = await createCommandHarness();
+    const long = await h.exec(["/bin/sh", "-c", "echo first; sleep 0.8; echo last"]);
+    await h.waitFor(() => h!.outputText(long.commandId).includes("first"));
+
+    const quick = await h.exec(["/bin/sh", "-c", "echo quick"]);
+    const quickRow = await h.waitTerminal(quick.commandId);
+    expect(quickRow.state).toBe("succeeded");
+    expect(h.row(long.commandId).state).toBe("running");
+    expect(h.outputText(long.commandId)).toContain("first\n");
+
+    await h.waitTerminal(long.commandId);
+    expect(h.outputText(long.commandId)).toBe("first\nlast\n");
+  });
+
   it("refuses the 9th concurrent command", async () => {
     h = await createCommandHarness();
     const started = [];

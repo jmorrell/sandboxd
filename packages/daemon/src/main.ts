@@ -121,7 +121,6 @@ export function createDaemon(options: DaemonOptions): Daemon {
     config,
     spool,
     newCommandId: () => ids.commandId(),
-    shimPath: (machineName) => installShim(backend, machineName),
   });
   service.attachCommandRuntime(commands);
 

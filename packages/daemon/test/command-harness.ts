@@ -8,7 +8,7 @@
  * the backend ever spawned, so a looping fixture can never outlive its test.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,7 +23,6 @@ import { CommandService } from "../src/commands/service.js";
 import { CommandSpool } from "../src/commands/spool.js";
 import { TestFaultInjector } from "../src/faults.js";
 import { Journal } from "../src/journal/db.js";
-import { installShim } from "../src/main.js";
 import type { CommandRow } from "../src/commands/rows.js";
 import { SequentialIdSource, SequentialNameSource } from "../src/sandboxes/naming.js";
 import { SandboxService } from "../src/sandboxes/service.js";
@@ -37,12 +36,6 @@ export interface CommandHarnessOptions {
   readonly flushBytes?: number;
   readonly flushIntervalMs?: number;
   readonly stopSettleTimeoutMs?: number;
-  /**
-   * Install a shim that never prints the §9.2 handshake, to exercise "if the
-   * stream ends before the handshake, the command is `failed`
-   * (`launch-failed`), never `outcome-unknown`".
-   */
-  readonly brokenShim?: boolean;
 }
 
 export interface CommandHarness {
@@ -140,13 +133,6 @@ export async function createCommandHarness(
     config,
     spool,
     newCommandId: () => commandIds.commandId(),
-    shimPath: (machineName) => {
-      const real = installShim(backend, machineName);
-      if (options.brokenShim !== true) return real;
-      const broken = join(backend.guestPathPrefix(machineName), "broken-shim.sh");
-      writeFileSync(broken, 'echo "not the handshake"\n', { mode: 0o700 });
-      return broken;
-    },
   });
   sandboxes.attachCommandRuntime(commands);
 

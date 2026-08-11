@@ -106,7 +106,7 @@ export const SMOL_LOCAL_CAPABILITIES: Readonly<
     streamingOutput: true,
     outputReplay: true,
     stdin: false,
-    signals: false,
+    signals: true,
     pty: false,
     /** [A0 F1/F2]: the VM dies with the daemon. */
     survivesDaemonRestart: false,
