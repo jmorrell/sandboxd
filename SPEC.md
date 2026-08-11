@@ -471,8 +471,8 @@ connect, and delete behavior instead of an incomplete process-local list.
    tests.
 5. Implement workspace generations, archive validation, checkpoints, restore,
    and safe destruction.
-6. Run the guest-supervisor spike and choose the narrow long-running-process
-   mechanism.
+6. Add the upstream background-start SDK seam, then implement and test the
+   narrow guest supervisor described above.
 7. Add repository materialization, fresh `npm ci`, and the preview smoke test.
 8. Add expiry/GC and the full acceptance suite.
 9. Build the thin OpenCode adapter in a neutral host directory, including the
@@ -481,8 +481,8 @@ connect, and delete behavior instead of an incomplete process-local list.
 
 ## 14. Decisions still open
 
-- Whether `smolvm-agent` can provide the detached-job/control interface needed
-  for Wrangler. Until tested, long-running services are unsupported.
+- The final public name and return type for the upstream background-start SDK
+  method. The required semantics are settled by A2.
 - The exact pinned Node/Wrangler image digest and workspace location behavior
   for future custom Dockerfiles.
 - The exact dedicated GitHub token type and provisioning path for the later
