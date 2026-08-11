@@ -108,6 +108,13 @@ export interface ExecOptions {
   readonly timeoutSeconds?: number;
 }
 
+/** Result of one short, buffered control operation in the guest. */
+export interface ExecResult {
+  readonly exitCode: number;
+  readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
+}
+
 /**
  * A dumb handle to one machine.
  *
@@ -128,6 +135,15 @@ export interface MachineHandle {
   readFile(path: string): Promise<Uint8Array>;
   /** Write one guest file without exposing a backend host path. */
   writeFile(path: string, data: Uint8Array, mode?: number): Promise<void>;
+
+  /**
+   * Run a short control operation and collect its output.
+   *
+   * User commands are launched detached by daemon-owned code and are never
+   * held open through this call. This primitive is for launch, polling and
+   * signalling only.
+   */
+  exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult>;
 
   /**
    * Run `argv` in the guest and hand back its raw stream (§3 F3/F5).

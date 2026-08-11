@@ -3,6 +3,7 @@ import { Machine, SmolError, type ExecEvent } from "smolmachines";
 import type {
   DiskRecord,
   ExecOptions,
+  ExecResult,
   ExecStream,
   ExecStreamEvent,
   MachineHandle,
@@ -182,6 +183,23 @@ export class SmolLocalBackend implements SandboxBackend {
     };
   }
 
+  async exec(
+    machineName: string,
+    argv: readonly string[],
+    options: ExecOptions = {},
+  ): Promise<ExecResult> {
+    const result = await (await this.#machine(machineName)).exec([...argv], {
+      ...(options.cwd === undefined ? {} : { workdir: options.cwd }),
+      ...(options.env === undefined ? {} : { env: { ...options.env } }),
+      ...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds }),
+    });
+    return {
+      exitCode: result.exitCode,
+      stdout: new TextEncoder().encode(result.stdout),
+      stderr: new TextEncoder().encode(result.stderr),
+    };
+  }
+
   async listMachines(): Promise<MachineRecord[]> {
     throw inspectionUnsupported();
   }
@@ -223,6 +241,10 @@ class SmolMachineHandle implements MachineHandle {
 
   writeFile(path: string, data: Uint8Array, mode?: number): Promise<void> {
     return this.backend.writeFile(this.machineName, path, data, mode);
+  }
+
+  exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {
+    return this.backend.exec(this.machineName, argv, options);
   }
 
   execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {

@@ -42,6 +42,7 @@ import { writeFileAtomicSync } from "../journal/db.js";
 import type {
   DiskRecord,
   ExecOptions,
+  ExecResult,
   ExecStream,
   ExecStreamEvent,
   ExecStreamOutcome,
@@ -217,6 +218,10 @@ class FakeMachineHandle implements MachineHandle {
 
   execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {
     return this.#backend.execStream(this.machineName, argv, options);
+  }
+
+  exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {
+    return this.#backend.exec(this.machineName, argv, options);
   }
 }
 
@@ -434,6 +439,29 @@ export class FakeBackend implements SandboxBackend {
     );
   }
 
+  async exec(
+    machineName: string,
+    argv: readonly string[],
+    options: ExecOptions = {},
+  ): Promise<ExecResult> {
+    const stream = await this.execStream(machineName, argv, options);
+    const stdout: Uint8Array[] = [];
+    const stderr: Uint8Array[] = [];
+    let exitCode: number | null = null;
+    for await (const event of stream.events) {
+      if (event.kind === "stdout") stdout.push(event.data);
+      else if (event.kind === "stderr") stderr.push(event.data);
+      else if (event.kind === "exit") exitCode = event.exitCode;
+    }
+    const settled = await stream.settled;
+    exitCode ??= settled.exitCode;
+    return {
+      exitCode: exitCode ?? 255,
+      stdout: joinBytes(stdout),
+      stderr: joinBytes(stderr),
+    };
+  }
+
   /**
    * SIGKILL every process group this backend has ever spawned.
    *
@@ -592,4 +620,15 @@ function makeChildStream(
 /** §6.3 bounds `exitCode` to 0–255; POSIX wait statuses already are. */
 function clampExitCode(code: number): number {
   return Math.max(0, Math.min(255, Math.trunc(code)));
+}
+
+function joinBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return joined;
 }
