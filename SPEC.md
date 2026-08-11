@@ -7,8 +7,8 @@ sandbox platform.
 
 The design incorporates the measured `smolmachines` 1.7.4 behavior in
 `spikes/SPIKE_A1_3_FINDINGS.md`, `spikes/SPIKE_A1_4_FINDINGS.md`, and
-`spikes/SPIKE_A2_SUPERVISOR_FINDINGS.md`, plus the repository-bootstrap
-decisions in `SANDBOXD_BUILD_BRIEF.md`,
+`spikes/SPIKE_A1_7_FINDINGS.md`, plus the repository-bootstrap decisions in
+`SANDBOXD_BUILD_BRIEF.md`,
 `REPOSITORY_BOOTSTRAP_NOTES.md`, and `opencode-notes.md`.
 
 ## 1. Goal and scope
@@ -78,11 +78,14 @@ These facts constrain the implementation:
 - A persistent machine keeps its disk across `stop()`, daemon restart, and
   `Machine.connect(name)`. Guest memory and running processes do not survive.
 - Daemon exit kills the local VM and running commands.
-- A live `execStream` occupies the machine's operation queue. Every other
-  machine operation queues behind it: another exec, file I/O, `stop()`,
-  `delete()`, and even the stream generator's `.return()`.
-- Therefore local command concurrency is exactly **one per machine**, and
-  there is no host-side way to signal or interrupt a live stream.
+- Foreground machine operations serialize. A live `execStream` blocks another
+  exec, file I/O, `stop()`, `delete()`, and even the stream generator's
+  `.return()`. Two non-streaming `exec()` calls serialize too.
+- Therefore foreground command concurrency is exactly **one per machine**, and
+  there is no host-side way to signal or interrupt a live stream. A process
+  launched with a fixed `setsid ... &` shell wrapper and fully detached stdio
+  does survive its short launching `exec()`; later operations can inspect and
+  signal its process group.
 - The SDK's `ExecOptions.timeout` is the only working in-flight bound. When it
   fires, the guest command is killed and the stream ends with exit code 124;
   the machine remains usable.
@@ -373,17 +376,19 @@ mutex forever.
 ### Long-running processes
 
 `execStream` cannot support a long-running process plus other machine calls.
-The A2 spike found an internal agent background-start primitive, but the
-public Node SDK does not expose it and the agent has no job status, output, or
-cancel API.
+A1.7 verified that a short, non-streaming `exec()` can instead launch a
+process with `setsid`, detached standard streams, and `&`; the process remains
+alive after that call returns and later SDK operations can signal its process
+group.
 
-First add the smallest upstream SDK method that exposes the existing detached
-start and returns its PID. Then use it to launch one fixed, daemon-owned guest
-supervisor for start, bounded output spooling, status/wait, and process-group
-cancel. Persist its control state in guest files visible through public SDK
-file I/O. Do not expand it into SSH, a PTY system, or general orchestration.
-Until this seam and supervisor contract are tested, long-running services and
-preview remain explicit unsupported capabilities.
+Use this only to launch one fixed, daemon-owned guest supervisor. The launch
+shell text and paths are daemon constants; caller text is never interpolated.
+Validate the returned PID and record it with the current boot identity. The
+supervisor provides start, bounded output spooling, status/wait, and
+process-group cancel through guest state files and fixed commands. Do not
+expand it into SSH, a PTY system, or general orchestration. Until the
+supervisor contract is tested, long-running services and preview remain
+explicit unsupported capabilities.
 
 ## 10. Workspace and checkpoints
 
@@ -471,8 +476,7 @@ connect, and delete behavior instead of an incomplete process-local list.
    tests.
 5. Implement workspace generations, archive validation, checkpoints, restore,
    and safe destruction.
-6. Add the upstream background-start SDK seam, then implement and test the
-   narrow guest supervisor described above.
+6. Implement and test the narrow detached guest supervisor described above.
 7. Add repository materialization, fresh `npm ci`, and the preview smoke test.
 8. Add expiry/GC and the full acceptance suite.
 9. Build the thin OpenCode adapter in a neutral host directory, including the
@@ -481,8 +485,6 @@ connect, and delete behavior instead of an incomplete process-local list.
 
 ## 14. Decisions still open
 
-- The final public name and return type for the upstream background-start SDK
-  method. The required semantics are settled by A2.
 - The exact pinned Node/Wrangler image digest and workspace location behavior
   for future custom Dockerfiles.
 - The exact dedicated GitHub token type and provisioning path for the later

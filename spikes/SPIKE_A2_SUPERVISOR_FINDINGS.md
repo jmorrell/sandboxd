@@ -1,5 +1,9 @@
 # Spike A2: long-running process seam
 
+> Superseded by `SPIKE_A1_7_FINDINGS.md`. The internal background primitive
+> described here exists, but A1.7 found that the public non-streaming `exec()`
+> already supports the PoC's fixed, fully redirected `setsid ... &` launcher.
+
 Date: 2026-08-11
 
 ## Question
@@ -29,7 +33,7 @@ The Node `Machine` API, N-API binding, and embedded runtime expose foreground
 `exec`, `run`, and streaming calls only. Adding a `background` property to a
 sandboxd request would therefore do nothing useful.
 
-## Decision
+## Original decision (superseded)
 
 Make one small upstream SDK addition before implementing preview services:
 expose the existing background start as `Machine.spawn(...)` (exact name can

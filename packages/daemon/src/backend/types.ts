@@ -79,9 +79,10 @@ export interface ExecStreamOutcome {
 }
 
 /**
- * A live exec stream. §3 F3: "A background process started via `exec` dies
- * with its exec session. A long-running process must be held by a live
- * `execStream`" — so holding this object *is* what keeps the command alive.
+ * A live foreground exec stream. Holding this object keeps that foreground
+ * operation active and occupies the local embedded runtime's machine lock.
+ * A1.7 separately verifies the narrow, daemon-owned `setsid ... &` supervisor
+ * launch; arbitrary user commands do not get that detachment behavior.
  */
 export interface ExecStream {
   readonly events: AsyncIterable<ExecStreamEvent>;
