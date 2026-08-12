@@ -15,6 +15,7 @@ import type {
 } from "./types.js";
 
 const LOCAL = Object.freeze({ target: "local" as const });
+export const SMOLMACHINES_VERSION = "1.7.7";
 
 interface SmolExecOptions {
   workdir?: string;
@@ -32,7 +33,7 @@ interface SmolExecOptions {
  */
 export class SmolLocalBackend implements SandboxBackend {
   readonly id = "smol-local" as const;
-  readonly version = "1.7.7";
+  readonly version = SMOLMACHINES_VERSION;
 
   readonly #machines = new Map<string, Machine>();
   readonly #specs = new Map<string, MachineSpec>();

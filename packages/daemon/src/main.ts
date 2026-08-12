@@ -21,7 +21,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { FakeBackend, FakeHost } from "./backend/fake.js";
-import { SmolLocalBackend } from "./backend/smol-local.js";
+import { SMOLMACHINES_VERSION, SmolLocalBackend } from "./backend/smol-local.js";
 import type { SandboxBackend } from "./backend/types.js";
 import { ensureDevGrant } from "./auth/grant.js";
 import type { Clock } from "./clock.js";
@@ -48,6 +48,9 @@ import type { RpcContext } from "./rpc/targets.js";
 import { SandboxService } from "./sandboxes/service.js";
 import { SessionMutex } from "./sessions/mutex.js";
 import { WorkspaceService } from "./workspaces/service.js";
+import { SANDBOXD_ATTRIBUTES, SpanKind, withWideSpan } from "./telemetry/index.js";
+import type { TelemetryRuntime } from "./telemetry/index.js";
+import { startTelemetryFromEnvironment } from "./telemetry/runtime.js";
 
 /** §6.2: the default listener path inside the state root. */
 export const RPC_SOCKET_FILENAME = "rpc.sock";
@@ -69,6 +72,8 @@ export interface DaemonOptions {
   readonly listen?: RpcListen;
   /** Skip §8.4 reconciliation. Tests only; never in production. */
   readonly skipRecovery?: boolean;
+  /** SDK lifetime handle. The OpenTelemetry API itself remains the code-facing seam. */
+  readonly telemetryRuntime?: TelemetryRuntime;
 }
 
 export interface Daemon {
@@ -190,33 +195,56 @@ export function createDaemon(options: DaemonOptions): Daemon {
       return rpc;
     },
     async start(): Promise<Daemon> {
-      // §8.4: reconciliation runs before anything can connect.
-      if (options.skipRecovery !== true) {
-        recovery = await new Reconciler({ journal, backend, clock, config, faults }).run();
-      }
+      return withWideSpan("sandboxd.start", {
+        kind: SpanKind.INTERNAL,
+        attributes: {
+          [SANDBOXD_ATTRIBUTES.backendName]: backend.id,
+          [SANDBOXD_ATTRIBUTES.backendVersion]: backend.version,
+          "sandboxd.recovery.enabled": options.skipRecovery !== true,
+          "sandboxd.rpc.transport": listen.kind,
+        },
+      }, async (span) => {
+        // §8.4: reconciliation runs before anything can connect.
+        if (options.skipRecovery !== true) {
+          recovery = await new Reconciler({ journal, backend, clock, config, faults }).run();
+        }
 
-      maintenance.start();
+        maintenance.start();
 
-      const context: RpcContext = {
-        journal,
-        service,
-        commands,
-        workspaces,
-        clock,
-        // Validated here, so an incoherent claim fails startup (§6.4).
-        capabilities: buildCapabilities(backend, config),
-        grant,
-      };
-      rpc = await startRpcServer({ context, clock, listen });
-      return daemon;
+        const context: RpcContext = {
+          journal,
+          service,
+          commands,
+          workspaces,
+          clock,
+          // Validated here, so an incoherent claim fails startup (§6.4).
+          capabilities: buildCapabilities(backend, config),
+          grant,
+        };
+        rpc = await startRpcServer({ context, clock, listen });
+        span.setAttribute("sandboxd.rpc.address_kind", listen.kind);
+        return daemon;
+      });
     },
     async stop(): Promise<void> {
       if (stopped) return;
       stopped = true;
-      if (rpc !== null) await rpc.close();
-      await maintenance.stop();
-      commands.close();
-      journal.close();
+      try {
+        await withWideSpan("sandboxd.stop", {
+          kind: SpanKind.INTERNAL,
+          attributes: {
+            [SANDBOXD_ATTRIBUTES.backendName]: backend.id,
+            "sandboxd.rpc.connections": rpc?.connectionCount() ?? 0,
+          },
+        }, async () => {
+          if (rpc !== null) await rpc.close();
+          await maintenance.stop();
+          commands.close();
+          journal.close();
+        });
+      } finally {
+        await options.telemetryRuntime?.shutdown();
+      }
     },
   };
 
@@ -244,17 +272,28 @@ export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
     );
   }
 
+  const telemetryRuntime = startTelemetryFromEnvironment({
+    backendName: "smol-local",
+    backendVersion: SMOLMACHINES_VERSION,
+  });
   const daemonOptions: DaemonOptions = tcp
     ? {
         config: createDaemonConfig({ stateRoot, machineImage }),
         listen: { kind: "tcp" },
+        telemetryRuntime,
       }
     : {
         config: createDaemonConfig({ stateRoot, machineImage }),
+        telemetryRuntime,
       };
-  const daemon = createDaemon(daemonOptions);
-
-  await daemon.start();
+  let daemon: Daemon;
+  try {
+    daemon = createDaemon(daemonOptions);
+    await daemon.start();
+  } catch (error) {
+    await telemetryRuntime.shutdown();
+    throw error;
+  }
 
   const shutdown = (): void => {
     void daemon.stop().then(

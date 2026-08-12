@@ -14,6 +14,10 @@ that is enriched as it passes through validation, authority checks, operation
 admission, an external effect, and durable resolution. Child spans are reserved
 for independently useful external boundaries, not every function call.
 
+Every wide span has `main = true`. Child and detail spans omit the attribute,
+making `main = true` the stable query convention for one event per unit of
+work.
+
 Logs are allowed when they communicate a process-level fact that has no useful
 duration or parent unit of work. They are not a second copy of every span.
 Metrics answer exact, predefined operational questions and use only bounded
