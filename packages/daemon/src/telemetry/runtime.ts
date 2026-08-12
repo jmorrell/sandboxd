@@ -22,6 +22,7 @@ import {
   TELEMETRY_SCHEMA_VERSION,
 } from "./attributes.js";
 import { registerRuntimeMetrics } from "./runtime-metrics.js";
+import { registerOperationalMetrics } from "./operational-metrics.js";
 export interface TelemetryRuntimeOptions {
   readonly backendName: string;
   readonly backendVersion: string;
@@ -87,6 +88,7 @@ export function startTelemetryFromEnvironment(
   const sdk = new NodeSDK(configuration);
   sdk.start();
   registerRuntimeMetrics();
+  registerOperationalMetrics();
   return {
     enabled: true,
     shutdown: () => boundedShutdown(() => sdk.shutdown(), 5_000),

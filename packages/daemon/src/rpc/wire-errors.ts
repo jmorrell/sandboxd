@@ -49,6 +49,8 @@ import {
 import type { Attributes } from "@opentelemetry/api";
 import type { RpcSessionTelemetry } from "../telemetry/index.js";
 import type { CallLimiter } from "./call-limiter.js";
+import { recordRpcCall } from "../telemetry/operational-metrics.js";
+import { performance } from "node:perf_hooks";
 
 /** Marks an error that has already been reduced to a protocol error. */
 export const SANDBOXD_RPC_ERROR_NAME = "SandboxdRpcError";
@@ -146,6 +148,8 @@ export function guard<T>(
     ? { kind: SpanKind.SERVER, attributes }
     : { kind: SpanKind.SERVER, attributes, parentContext: descriptor.session.context };
   return withWideSpan(`sandboxd.rpc ${descriptor.capability}.${descriptor.method}`, spanOptions, async (span) => {
+    const startedAt = performance.now();
+    let outcome = "failed";
     let entered = false;
     try {
       if (limiter !== null) {
@@ -156,6 +160,7 @@ export function guard<T>(
       }
       const result = await body();
       span.setAttribute(SANDBOXD_ATTRIBUTES.rpcOutcome, "succeeded");
+      outcome = "succeeded";
       return result;
     } catch (thrown) {
       const rpcError = toRpcError(thrown);
@@ -171,6 +176,7 @@ export function guard<T>(
       throw stripStack(rpcError);
     } finally {
       if (entered) limiter?.exit();
+      recordRpcCall(descriptor.method, outcome, performance.now() - startedAt);
     }
   });
 }

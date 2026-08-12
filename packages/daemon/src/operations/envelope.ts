@@ -79,6 +79,7 @@ import { SessionMutex } from "../sessions/mutex.js";
 import {
   SANDBOXD_ATTRIBUTES,
   definedAttributes,
+  recordOperation,
   setMainSpanAttributes,
 } from "../telemetry/index.js";
 import type { OperationKind } from "./kinds.js";
@@ -644,6 +645,8 @@ function runOperationInternal<TRecord extends JsonValue, TValue>(
   // sandboxes" admission check will need to be atomic against.
   const lockKey = spec.sessionId ?? `owner:${spec.ownerId}`;
   const waitStartedAt = performance.now();
+  const operationStartedAt = waitStartedAt;
+  let replayed = false;
 
   setMainSpanAttributes(definedAttributes([
     [SANDBOXD_ATTRIBUTES.ownerId, identity.ownerId],
@@ -658,17 +661,31 @@ function runOperationInternal<TRecord extends JsonValue, TValue>(
       [SANDBOXD_ATTRIBUTES.operationMutexWaitMs]: performance.now() - waitStartedAt,
     });
     try {
-      const outcome = await runLocked(env, spec, identity);
+      const outcome = await runLocked(env, spec, identity, () => {
+        replayed = true;
+      });
       setMainSpanAttributes({
         [SANDBOXD_ATTRIBUTES.operationOutcome]: outcome.state,
         [SANDBOXD_ATTRIBUTES.operationReplayed]: outcome.replayed,
       });
+      recordOperation(
+        identity.kind,
+        outcome.state,
+        outcome.replayed,
+        performance.now() - operationStartedAt,
+      );
       return outcome;
     } catch (error) {
       const attributes = {
         [SANDBOXD_ATTRIBUTES.operationOutcome]: operationFailureOutcome(error),
       };
       setMainSpanAttributes(attributes);
+      recordOperation(
+        identity.kind,
+        operationFailureOutcome(error),
+        replayed,
+        performance.now() - operationStartedAt,
+      );
       throw error;
     }
   });
@@ -685,6 +702,7 @@ async function runLocked<TRecord extends JsonValue, TValue>(
   env: OperationEnv,
   spec: RunOperationSpec<TRecord, TValue>,
   identity: OperationIdentity,
+  onReplay: () => void,
 ): Promise<OperationOutcome<TRecord | TValue>> {
   const { journal, clock, faults } = env;
 
@@ -704,10 +722,12 @@ async function runLocked<TRecord extends JsonValue, TValue>(
   }
 
   if (admission.kind === "replay-ledger") {
+    onReplay();
     setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.operationReplayed]: true });
     throw ledgerReplayException(admission.state);
   }
   if (admission.kind === "replay-operation") {
+    onReplay();
     setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.operationReplayed]: true });
     if (admission.state !== "succeeded") {
       throw replayFailureException(admission.failureRecord, admission.state);

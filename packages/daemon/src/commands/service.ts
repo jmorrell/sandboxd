@@ -69,6 +69,7 @@ import {
   SERVICE_VERSION,
   activeRpcSessionContext,
   linksToMainSpan,
+  recordCommandTerminal,
 } from "../telemetry/index.js";
 import type { CommandRow } from "./rows.js";
 import { requireCommandRow, toCommandInfo } from "./rows.js";
@@ -292,6 +293,18 @@ export class CommandService implements CommandRuntime {
       if (commandSpan === undefined) return;
       commandSpan.setAttributes(attributes);
       if (failed) commandSpan.setStatus({ code: SpanStatusCode.ERROR });
+      const terminalState = String(attributes["sandboxd.command.state"] ?? "failed");
+      // `operation-failed` can mean the launch operation lost its response
+      // after the command was accepted; it is not a terminal command state.
+      if (terminalState !== "operation-failed") {
+        recordCommandTerminal({
+          state: terminalState,
+          durationMs: performance.now() - commandSpanStartedAt,
+          stdoutBytes: 0,
+          stderrBytes: 0,
+          retainedBytes: 0,
+        });
+      }
       commandSpan.end();
       commandSpan = undefined;
     };
@@ -770,6 +783,16 @@ export class CommandService implements CommandRuntime {
       "sandboxd.command.retained_bytes": row?.spool_bytes ?? 0,
       "sandboxd.command.escalated": live.killed,
     };
+    const durationMs = row?.started_at !== null && row?.started_at !== undefined && row.ended_at !== null
+      ? row.ended_at - row.started_at
+      : 0;
+    recordCommandTerminal({
+      state,
+      durationMs,
+      stdoutBytes: bytes.get("stdout") ?? 0,
+      stderrBytes: bytes.get("stderr") ?? 0,
+      retainedBytes: row?.spool_bytes ?? 0,
+    });
     if (exitCode !== undefined) attributes["sandboxd.command.exit_code"] = exitCode;
     if (reasonCode !== undefined) attributes["sandboxd.command.reason_code"] = reasonCode;
     if (row?.started_at !== null && row?.started_at !== undefined && row.ended_at !== null) {
