@@ -129,10 +129,9 @@ export function createDaemonConfig(init: DaemonConfigInit): DaemonConfig {
     maxSandboxes: init.maxSandboxes ?? DAEMON_CONFIG_DEFAULTS.maxSandboxes,
     minHostMemAvailableMb:
       init.minHostMemAvailableMb ?? DAEMON_CONFIG_DEFAULTS.minHostMemAvailableMb,
-    resourceAllocation: Object.freeze({
-      ...DAEMON_CONFIG_DEFAULTS.resourceAllocation,
-      ...(init.resourceAllocation ?? {}),
-    }),
+    resourceAllocation: Object.freeze(
+      Object.assign({}, DAEMON_CONFIG_DEFAULTS.resourceAllocation, init.resourceAllocation),
+    ),
     machineImage: init.machineImage ?? DAEMON_CONFIG_DEFAULTS.machineImage,
     machineNetwork: init.machineNetwork ?? DAEMON_CONFIG_DEFAULTS.machineNetwork,
     ttlSecondsDefault: init.ttlSecondsDefault ?? DAEMON_CONFIG_DEFAULTS.ttlSecondsDefault,
@@ -146,10 +145,9 @@ export function createDaemonConfig(init: DaemonConfigInit): DaemonConfig {
       init.finalCheckpointTimeoutMs ?? DAEMON_CONFIG_DEFAULTS.finalCheckpointTimeoutMs,
     retentionDays: init.retentionDays ?? DAEMON_CONFIG_DEFAULTS.retentionDays,
     ledgerRetentionDays: init.ledgerRetentionDays ?? DAEMON_CONFIG_DEFAULTS.ledgerRetentionDays,
-    previewHostPortRange: Object.freeze({
-      ...DAEMON_CONFIG_DEFAULTS.previewHostPortRange,
-      ...(init.previewHostPortRange ?? {}),
-    }),
+    previewHostPortRange: Object.freeze(
+      Object.assign({}, DAEMON_CONFIG_DEFAULTS.previewHostPortRange, init.previewHostPortRange),
+    ),
     minStateVolumeFreeBytes:
       init.minStateVolumeFreeBytes ?? DAEMON_CONFIG_DEFAULTS.minStateVolumeFreeBytes,
   };

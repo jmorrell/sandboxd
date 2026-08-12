@@ -244,7 +244,7 @@ export class FakeBackend implements SandboxBackend {
   constructor(options: FakeBackendOptions) {
     this.host = options.host;
     this.version = options.version ?? "fake-1.0.0";
-    this.#failures = { ...(options.failures ?? {}) };
+    this.#failures = Object.assign({}, options.failures);
   }
 
   // ---- failure injection --------------------------------------------------
@@ -420,11 +420,14 @@ export class FakeBackend implements SandboxBackend {
     const cwd = options.cwd === undefined ? join(root, "workspace") : guestToHost(root, options.cwd);
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
 
-    const child = spawn(argv[0]!, [...argv.slice(1)], {
+    const [program, ...args] = argv;
+    if (program === undefined) throw new FakeBackendError("execStream");
+
+    const child = spawn(program, args, {
       cwd,
       // A minimal, daemon-owned base environment (§9.2). §9.1's denylist has
       // already rejected the names that could subvert the shim.
-      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: root, ...(options.env ?? {}) },
+      env: Object.assign({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: root }, options.env),
       // §3 F3 / §9.2: the process must lead its own process group so the
       // shim's `$$` is a signalable pgid.
       detached: true,
