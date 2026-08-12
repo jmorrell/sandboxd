@@ -10,9 +10,12 @@
   ],
   "scripts": {
     "check": "npm run lint && npm run typecheck && npm test",
-    "lint": "oxlint --config oxlint.config.ts packages test vitest.config.ts",
+    "lint": "oxlint --config oxlint.config.ts packages scripts test vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:mutation": "node scripts/run-mutation.mjs",
+    "test:mutation:dry": "node scripts/run-mutation.mjs --dryRunOnly",
+    "test:soak": "SANDBOXD_SOAK=1 vitest run --config vitest.soak.config.ts",
     "test:integration": "SANDBOXD_IT=1 vitest run --project integration",
     "typecheck": "tsc --build && tsc -p tsconfig.tests.json"
   },

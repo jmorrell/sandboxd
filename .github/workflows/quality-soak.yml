@@ -1,0 +1,29 @@
+name: Scheduled quality soak
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly, with a fixed UTC time so the run is easy to find and reproduce.
+    - cron: "17 4 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  mutation-and-soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:mutation
+      - run: npm run test:soak
+        env:
+          SANDBOXD_SOAK: 1
+          SANDBOXD_SOAK_ROUNDS: 100
+          SANDBOXD_SOAK_STEPS: 24
