@@ -463,6 +463,15 @@ configuration; callers still do not submit arbitrary OCI references to
 daemon retains its resource, port, mount, secret, network, and lifecycle
 policy. `.sandboxd` remains reserved and cannot hold repository configuration.
 
+`sandboxd-admin prepare-image` implements the Dockerfile path outside the
+long-running daemon. It accepts a trusted repository root, a pinned fallback,
+a tag-free registry repository, and a Linux platform; Buildx pushes the result
+and the command returns the registry's immutable manifest digest. If no root
+Dockerfile exists, it returns the fallback unchanged. A symlinked Dockerfile
+or repository-root `.sandboxd` path is rejected. This keeps Docker credentials
+and the Docker socket out of the service while preserving daemon-owned image
+selection.
+
 The preview server must listen on `0.0.0.0:8787`. The daemon returns the
 allocated loopback URL and mapped guest port. The mapping is fixed at create,
 unauthenticated, and does not wake a stopped VM. A preview URL is not a
@@ -517,19 +526,21 @@ expiry/retention maintenance, and the complete fake/real acceptance gate:
 
 The fake, local-mac, and `debian-mbp` suites cover those mechanics. The
 deterministic repository fixture also passes materialization, a fresh guest
-`npm ci`, and the Wrangler preview smoke test. The remaining ordering is:
+`npm ci`, and the Wrangler preview smoke test. It contains a trusted root
+Dockerfile suitable for the explicit image-preparation path. The remaining
+ordering is:
 
-1. Add automatic trusted root `Dockerfile`/`Smolfile` preparation and pin the
-   resulting OCI digest as daemon configuration.
+1. Add the constrained root `Smolfile` interpretation path; Dockerfile
+   detection, Buildx push, and digest pinning are complete.
 2. Build the thin OpenCode adapter in a neutral host directory, including the
    personal dedicated GitHub-token exception only when its redaction, scope,
    expiry, and revocation behavior are explicit.
 
 ## 14. Decisions still open
 
-- Whether the long-lived Node/Wrangler image is built from a trusted repository
-  Dockerfile or published from a daemon-owned image definition. The acceptance
-  suite currently pins the architecture-specific upstream registry manifest.
+- Which registry repository will hold personal Dockerfile builds. The
+  acceptance suite can continue to pin the architecture-specific upstream
+  Node manifest when exercising the no-Dockerfile/default path.
 - The exact dedicated GitHub token type and provisioning path for the later
   personal OpenCode slice.
 - Post-milestone only: benchmark a secret-free prepared golden and repeated

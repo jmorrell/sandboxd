@@ -113,7 +113,47 @@ a time. The dev grant is authority and is part of the backup.
 ## Trusted repository image definitions
 
 This is a personal deployment, so a repository-defined root `Dockerfile` is
-trusted build input. The intended materialization policy is:
+trusted build input. Image preparation is an operator action: the long-running
+daemon does not need access to a Docker socket, and the RPC still has no image
+selection field.
+
+The builder needs Docker Buildx and registry credentials with push access. Run
+this from the built sandboxd checkout (the repository being prepared may be
+elsewhere):
+
+```sh
+node packages/daemon/dist/bin/sandboxd-admin.js prepare-image \
+  --repository /path/to/trusted/repository \
+  --default-image docker.io/library/node@sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGEST \
+  --image-repository ghcr.io/owner/sandboxd-repository \
+  --platform linux/amd64
+```
+
+Use `linux/amd64` for `debian-mbp`. The command detects only a regular root
+`Dockerfile`; symlinked Dockerfiles and repositories containing the reserved
+`.sandboxd` path are rejected. It runs a single-platform `docker buildx build
+--push`, reads the registry manifest digest from Buildx metadata, and prints
+JSON like:
+
+```json
+{
+  "source": "dockerfile",
+  "image": "ghcr.io/owner/sandboxd-repository@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "platform": "linux/amd64"
+}
+```
+
+Copy the returned `image` value to `SANDBOXD_MACHINE_IMAGE` in
+`/etc/sandboxd/sandboxd.env`, then restart sandboxd. The temporary transport
+tag may move on later builds; sandboxd consumes only the returned immutable
+digest. Docker's existing credential store supplies registry authentication;
+sandboxd neither reads nor records those credentials.
+
+If the root has no Dockerfile, `--image-repository` may be omitted. The command
+returns `{"source":"configured-default", ...}` with the unchanged pinned
+default image, and the normal workflow runs a fresh `npm ci` after upload.
+
+The resulting materialization policy is:
 
 1. A root `Dockerfile` may build the repository environment. The build occurs
    as an explicit preparation step and produces an OCI image.
@@ -131,10 +171,10 @@ trusted build input. The intended materialization policy is:
 uploaded/downloaded archives. Consequently, repository configuration belongs
 at the repository root (`Dockerfile` or `Smolfile`), not under `.sandboxd`.
 
-The current milestone consumes a prebuilt digest through
-`SANDBOXD_MACHINE_IMAGE`; automatic Dockerfile/Smolfile detection and building
-is the next materialization slice. Prepared golden VMs and `forkBatch()` remain
-an optimization after correctness and image provenance are stable.
+Dockerfile detection, building, and digest resolution are implemented by
+`sandboxd-admin prepare-image`. Root `Smolfile` interpretation remains a later
+materialization slice. Prepared golden VMs and `forkBatch()` remain an
+optimization after correctness and image provenance are stable.
 
 ## Acceptance on Debian
 

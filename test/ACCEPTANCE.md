@@ -15,6 +15,12 @@ suite deletes its machines in `finally` blocks and uses unique machine names,
 but an interrupted test may leave a persistent smol machine for the operator
 to inspect and remove.
 
+`image-prepare.test.ts` separately proves root Dockerfile detection, the
+constrained Buildx invocation, registry-manifest digest selection, pinned
+fallback behavior, and `.sandboxd`/Dockerfile validation. A real prepared-image
+run additionally requires a Buildx host and a writable registry repository;
+the Debian KVM host only needs the returned digest.
+
 ## Coverage map
 
 | SPEC §12 requirement | Real smol proof | Deterministic/failure proof |
