@@ -455,10 +455,13 @@ Node/Wrangler OCI image. After source materialization, run one fresh `npm ci`
 inside each new sandbox. Dependencies persist across ordinary stop/start and
 daemon recovery. Do not add shared caches or prepared golden VMs in this PoC.
 
-The daemon may later support `.sandbox/Dockerfile` as a repository-specific
-image contract. Building that file is a separate isolated job; its input is
-untrusted and it must not execute in the daemon's host namespace. Callers do
-not submit arbitrary OCI references to `Machine.create`.
+For the personal deployment, a repository-root `Dockerfile` is trusted build
+input and may define a repository-specific image. The preparation step builds
+it, resolves the result to a digest, and hands that digest to daemon-owned
+configuration; callers still do not submit arbitrary OCI references to
+`Machine.create`. A root `Smolfile` may supply image/bootstrap intent, but the
+daemon retains its resource, port, mount, secret, network, and lifecycle
+policy. `.sandboxd` remains reserved and cannot hold repository configuration.
 
 The preview server must listen on `0.0.0.0:8787`. The daemon returns the
 allocated loopback URL and mapped guest port. The mapping is fixed at create,
@@ -504,27 +507,29 @@ connect, and delete behavior instead of an incomplete process-local list.
 ## 13. Next work and implementation order
 
 The current checkpoint has lifecycle, journal/recovery, the 1.7.7 smol-local
-adapter, detached managed commands, and the workspace/checkpoint slice:
+adapter, detached managed commands, the workspace/checkpoint slice, runtime
+expiry/retention maintenance, and the complete fake/real acceptance gate:
 
 1. Reserve `.sandboxd` and implement safe archive validation.
 2. Implement atomic workspace generations for upload/download.
 3. Implement checkpoint creation, restore, retention, and crash recovery.
 4. Integrate final checkpoint behavior with safe destroy.
 
-The fake, local-mac, and `debian-mbp` suites now cover those mechanics. The
+The fake, local-mac, and `debian-mbp` suites cover those mechanics. The
 deterministic repository fixture also passes materialization, a fresh guest
 `npm ci`, and the Wrangler preview smoke test. The remaining ordering is:
 
-1. Add expiry/GC and the full acceptance suite.
+1. Add automatic trusted root `Dockerfile`/`Smolfile` preparation and pin the
+   resulting OCI digest as daemon configuration.
 2. Build the thin OpenCode adapter in a neutral host directory, including the
    personal dedicated GitHub-token exception only when its redaction, scope,
    expiry, and revocation behavior are explicit.
 
 ## 14. Decisions still open
 
-- The exact long-lived Node/Wrangler image publication and update policy. The
-  acceptance suite currently pins the architecture-specific upstream registry
-  manifest used by its host.
+- Whether the long-lived Node/Wrangler image is built from a trusted repository
+  Dockerfile or published from a daemon-owned image definition. The acceptance
+  suite currently pins the architecture-specific upstream registry manifest.
 - The exact dedicated GitHub token type and provisioning path for the later
   personal OpenCode slice.
 - Post-milestone only: benchmark a secret-free prepared golden and repeated
