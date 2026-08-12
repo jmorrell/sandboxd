@@ -38,6 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
+import { JOB_ROOT } from "../commands/job-runner.js";
 import { writeFileAtomicSync } from "../journal/db.js";
 import type {
   DiskRecord,
@@ -406,7 +407,7 @@ export class FakeBackend implements SandboxBackend {
   #snapshotJobStates(): void {
     this.#heldJobStates.clear();
     for (const machineName of this.host.machineNames()) {
-      const jobsRoot = join(this.host.diskPath(machineName), "run", "sbx", "jobs");
+      const jobsRoot = guestToHost(this.host.diskPath(machineName), JOB_ROOT);
       if (!existsSync(jobsRoot)) continue;
       for (const entry of readdirSync(jobsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -474,6 +475,16 @@ export class FakeBackend implements SandboxBackend {
     argv: readonly string[],
     options: ExecOptions = {},
   ): Promise<ExecResult> {
+    if (this.#holdStreams && isProcessLivenessProbe(argv)) {
+      // A frozen running snapshot is not enough to withhold settlement:
+      // CommandService also treats a missing runner as terminal proof. While
+      // this seam is active, keep that second observation unavailable too.
+      return {
+        exitCode: 0,
+        stdout: new Uint8Array(),
+        stderr: new Uint8Array(),
+      };
+    }
     const stream = await this.execStream(machineName, argv, options);
     const stdout: Uint8Array[] = [];
     const stderr: Uint8Array[] = [];
@@ -645,6 +656,10 @@ function makeChildStream(
       settle(null);
     },
   };
+}
+
+function isProcessLivenessProbe(argv: readonly string[]): boolean {
+  return argv.length === 3 && argv[0] === "/bin/kill" && argv[1] === "-0";
 }
 
 /** §6.3 bounds `exitCode` to 0–255; POSIX wait statuses already are. */

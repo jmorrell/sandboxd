@@ -1,13 +1,13 @@
-# Fake command settlement hold is still racy
+# Fake command settlement hold race (resolved)
 
-Status: unresolved test-harness issue discovered during the OpenTelemetry final
-validation on 2026-08-12. Production `smol-local` behavior and the live Debian
-integration suite are unaffected.
+Status: resolved on 2026-08-12. This was a fake-backend test-seam defect.
+Production `smol-local` behavior and the live Debian integration suite were
+unaffected.
 
 ## Symptom
 
-The deterministic fake-backend test occasionally observes `canceled` after it
-has enabled the “stream will not settle” seam:
+The fake-backend test occasionally observed `canceled` after enabling the
+“stream will not settle” seam:
 
 ```text
 FAIL packages/daemon/test/commands.test.ts
@@ -16,98 +16,71 @@ FAIL packages/daemon/test/commands.test.ts
 
 Expected: cancel_requested
 Received: canceled
-packages/daemon/test/commands.test.ts:313
 ```
 
-The failure reproduced in the authoritative single-worker full run:
-
-```sh
-npm test -- --reporter=dot --maxWorkers=1
-```
-
-Result: 1,124 passed, 9 skipped, 1 failed in 772.96 seconds.
-
-The entire command file subsequently passes when isolated:
-
-```sh
-npx vitest run packages/daemon/test/commands.test.ts --reporter=dot
-```
-
-Result: 25/25 passed in 127.08 seconds.
-
-The default parallel full run also showed related command timing failures under
-host load. Those disappeared in isolation, but this exact settlement failure
-survived once with a single Vitest worker.
+It reproduced under broader suite history or host load but usually passed in
+isolation.
 
 ## Intended behavior
 
 `FakeBackend.setStreamSettleHold(true)` models a management plane that cannot
-prove terminal command state after signaling. The cancel operation should:
+prove terminal command state after signaling. The cancel operation must:
 
 1. durably mark the command `cancel_requested`;
 2. signal TERM and then KILL;
 3. exhaust its bounded wait without observing terminal state;
 4. resolve with the still-truthful `cancel_requested` row.
 
-The current fake implements this by:
+The seam therefore has to withhold both sources of terminal truth used by the
+command pump: the durable runner state and proof that the runner process is
+gone.
 
-- holding subsequent non-utility exec streams; and
-- copying every existing `run/sbx/jobs/<id>/state.json` into
-  `#heldJobStates`, then returning the frozen bytes from `readFile()` until the
-  hold is released.
+## Root cause
 
-See `packages/daemon/src/backend/fake.ts` around `setStreamSettleHold`,
-`#snapshotJobStates`, and `readFile`.
+The fake had two independent gaps:
 
-## Observed race
+1. `#snapshotJobStates()` scanned the obsolete `<disk>/run/sbx/jobs` path.
+   Managed jobs actually live at `JOB_ROOT`, currently
+   `<disk>/workspace/.sandboxd/jobs`. The snapshot map was therefore empty and
+   every `state.json` read continued to observe the live file.
+2. After eight quiet polls, `CommandService.#poll()` probes the runner with
+   `/bin/kill -0 <pid>`. Every `/bin/kill` exec was exempt from the hold. Once
+   the runner exited, that probe independently proved terminal state even if a
+   running `state.json` snapshot had been frozen correctly.
 
-Despite the frozen snapshot, `CommandService.#poll()` sometimes observes the
-runner's terminal `canceled` state and commits it before `cancel()` resolves.
-The failure requires broader suite history/load and has not reproduced when
-the command file runs alone.
+The normal test advances the injected cancellation clock quickly enough to
+finish before the real-time background poll observes either condition. Under
+host load, enough real time elapsed for the poll to win, which explains why
+the failure appeared suite-history dependent. No cross-test process or
+teardown leak was required.
 
-Relevant code:
+## Fix
 
-- `packages/daemon/test/commands.test.ts`, the test beginning near line 291;
-- `packages/daemon/src/backend/fake.ts`, `setStreamSettleHold()` and
-  `#snapshotJobStates()`;
-- `packages/daemon/src/commands/service.ts`, `#poll()`, `#escalate()`, and
-  `#waitForTerminal()`.
+- `#snapshotJobStates()` now resolves the shared `JOB_ROOT` constant through
+  the fake guest-to-host path mapping, preventing path drift.
+- While the settlement hold is active, exact process-liveness probes
+  (`/bin/kill -0 <pid>`) report the runner as still live. TERM and KILL signal
+  execs remain operational, so the seam withholds observation rather than
+  disabling cancellation.
+- Frozen snapshots are still returned until the hold is released.
 
-Likely areas to investigate:
+This keeps the fault at the backend semantic boundary; production command
+service behavior is unchanged.
 
-- a state read admitted immediately before the hold is enabled whose promise
-  continuation runs after cancellation;
-- the job runner replacing `state.json` between fake snapshot enumeration and
-  the snapshot read;
-- a read path that bypasses the cached absolute path;
-- asynchronous work from a preceding test surviving teardown and perturbing
-  the shared timing/seam.
+## Regression and validation
 
-## Recommended next approach
+The cancellation regression now waits three real seconds after
+`cancel_requested` before advancing the injected clock. That deliberately lets
+the background pump reach its quiet-poll liveness path and asserts that it
+still cannot terminalize the command.
 
-Replace the filesystem-snapshot approximation with an explicit fake backend
-fault at the semantic boundary. For example, let `FakeBackend.readFile()` pin
-the first job-state value per command after the hold is enabled and coordinate
-that activation with any read already admitted. A generation/token on reads
-would make it possible to prove that no post-hold terminal snapshot can escape.
+The assertion failed deterministically before the fix and passes afterward.
+Validation completed after the change:
 
-An alternative is a command-service test seam that makes terminal observation
-unavailable directly, but that is less desirable because the production
-service should remain tested solely through backend behavior.
-
-Add a stress regression that repeats this exact case many times in one process
-and asserts there are no pending command pumps or teardown rejections after
-each iteration.
-
-## Validation context
-
-The instrumentation work itself is otherwise green:
-
-- lint: passed with `--deny-warnings`;
+- focused settlement regression: passed;
+- complete `packages/daemon/test/commands.test.ts`: 25/25 passed;
+- lint with warnings denied: passed;
 - typecheck: passed;
-- telemetry viewer smoke: passed, 26 spans and all 19 required metric streams;
-- real-time session rotation smoke: passed with 30.003 s, 30.008 s, and
-  11.2 s session segments;
-- Debian Smol/KVM integration: 8/8 passed in 371.76 seconds, including full
-  acceptance and repository/npm/Wrangler journeys.
+- authoritative single-worker full run
+  (`npm test -- --reporter=dot --maxWorkers=1`): 1,125 passed, 9 skipped,
+  0 failed in 802.24 seconds.

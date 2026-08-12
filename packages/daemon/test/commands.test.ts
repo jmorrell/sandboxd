@@ -303,6 +303,13 @@ describe("cancellation (§9.4)", () => {
       fencingGeneration: 1,
     });
     await h.waitFor(() => h!.row(created.commandId).state === "cancel_requested");
+
+    // Let the background pump reach its runner-liveness probe before advancing
+    // the injected cancellation clock. The settlement hold must cover that
+    // observation path as well as state.json reads, even when the host is slow.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(h.row(created.commandId).state).toBe("cancel_requested");
+
     let done = false;
     void cancelled.then(() => {
       done = true;
