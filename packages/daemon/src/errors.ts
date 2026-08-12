@@ -12,6 +12,7 @@
  */
 
 import type { SandboxdError, TerminalOperationState } from "@sandboxd/protocol";
+import { z } from "zod";
 
 /**
  * Internal reason codes are daemon-private breadcrumbs persisted next to a
@@ -23,16 +24,16 @@ export const INTERNAL_REASON_PATTERN = /^[a-z][a-z0-9-]{0,63}$/u;
 
 /** Fallback used when a caller supplies something that is not a reason code. */
 export const UNCLASSIFIED_INTERNAL_REASON = "unclassified";
+const InternalReasonSchema = z.string().regex(INTERNAL_REASON_PATTERN);
 
 /**
  * Coerce an arbitrary value into a safe internal reason code. Anything that is
  * not already a short lowercase token collapses to
  * {@link UNCLASSIFIED_INTERNAL_REASON}, so no free text can reach a journal row.
  */
-export function sanitizeInternalReason(value: unknown): string {
-  return typeof value === "string" && INTERNAL_REASON_PATTERN.test(value)
-    ? value
-    : UNCLASSIFIED_INTERNAL_REASON;
+export function sanitizeInternalReason<T>(value: T): string {
+  const result = InternalReasonSchema.safeParse(value);
+  return result.success ? result.data : UNCLASSIFIED_INTERNAL_REASON;
 }
 
 export interface SandboxdExceptionInit {
@@ -83,6 +84,6 @@ export function failure(
   return new SandboxdException(wire, init);
 }
 
-export function isSandboxdException(value: unknown): value is SandboxdException {
+export function isSandboxdException<T>(value: T): value is T & SandboxdException {
   return value instanceof SandboxdException;
 }

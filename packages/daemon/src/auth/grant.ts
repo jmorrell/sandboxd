@@ -20,6 +20,8 @@ import { closeSync, constants as fsConstants, fsyncSync, openSync, readFileSync,
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 
+import { z } from "zod";
+
 import { createSandboxdError } from "@sandboxd/protocol";
 
 import { failure } from "../errors.js";
@@ -33,6 +35,7 @@ export const GRANT_BYTES = 32;
 export const GRANT_LENGTH = 43;
 
 const GRANT_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
+const GrantSchema = z.string().length(GRANT_LENGTH).regex(GRANT_PATTERN);
 
 /**
  * The single principal milestone one authenticates. §2 states there is no
@@ -46,8 +49,8 @@ export function generateGrant(): string {
 }
 
 /** Format-only check. Deliberately cheap and total — see {@link authenticateGrant}. */
-export function isWellFormedGrant(value: unknown): value is string {
-  return typeof value === "string" && value.length === GRANT_LENGTH && GRANT_PATTERN.test(value);
+export function isWellFormedGrant<T>(value: T): value is T & string {
+  return GrantSchema.safeParse(value).success;
 }
 
 export function grantPath(stateRoot: string): string {
@@ -146,7 +149,7 @@ export function grantModeIsTight(stateRoot: string): boolean {
  * "malformed" from "wrong" — precisely the distinction §12's constant-time
  * compare exists to hide.
  */
-export function authenticateGrant(expected: string, presented: unknown): string {
+export function authenticateGrant<T>(expected: string, presented: T): string {
   if (!isWellFormedGrant(presented)) {
     throw failure(createSandboxdError("invalid-reference"), {
       internalReason: "grant-malformed",

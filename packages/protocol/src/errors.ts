@@ -318,16 +318,17 @@ export function encodeWireError(error: SandboxdError): string {
  * caller decides whether that is a protocol violation (it is) rather than
  * this function guessing a code.
  */
-export function decodeWireError(source: unknown): SandboxdError | null {
-  const message =
-    typeof source === "string"
-      ? source
-      : source instanceof Error && typeof source.message === "string"
-        ? source.message
-        : null;
-  if (message === null) return null;
+const WireErrorSourceSchema = z.union([
+  z.string(),
+  z.instanceof(Error).transform((error) => error.message).pipe(z.string()),
+]);
 
-  let parsed: unknown;
+export function decodeWireError<T>(source: T): SandboxdError | null {
+  const sourceResult = WireErrorSourceSchema.safeParse(source);
+  if (!sourceResult.success) return null;
+  const { data: message } = sourceResult;
+
+  let parsed;
   try {
     parsed = JSON.parse(message);
   } catch {

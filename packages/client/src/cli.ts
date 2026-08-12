@@ -54,7 +54,7 @@ function generateOperationId(command: string): string {
 
 function requireRef(positionals: readonly string[], command: string): string {
   const ref = positionals[1];
-  if (typeof ref !== "string" || ref.length === 0) {
+  if (ref === undefined || ref.length === 0) {
     throw new Error(`${command} requires a ref argument`);
   }
   return ref;
@@ -104,12 +104,11 @@ export async function runCli(
     };
   }
 
-  const connection = connect({
-    ...(values.url === undefined ? {} : { url: values.url }),
-    ...(values.url === undefined
+  const connectionOptions =
+    values.url === undefined
       ? { socketPath: values.socket ?? defaultSocketPath(env) }
-      : {}),
-  });
+      : { url: values.url };
+  const connection = connect(connectionOptions);
 
   try {
     const control = await connection.authenticate(readGrant(env));
@@ -121,11 +120,11 @@ export async function runCli(
       case "create": {
         const request: CreateSandboxRequest = {
           operationId: values["operation-id"] ?? generateOperationId("create"),
-          ...(values["ttl-seconds"] === undefined
-            ? {}
-            : { ttlSeconds: toInt(values["ttl-seconds"], 14_400) }),
-          ...(values.preview === true ? { exposePorts: [{ guest: 8787 as const }] } : {}),
         };
+        if (values["ttl-seconds"] !== undefined) {
+          request.ttlSeconds = toInt(values["ttl-seconds"], 14_400);
+        }
+        if (values.preview === true) request.exposePorts = [{ guest: 8787 }];
         const created = await control.create(request);
         return {
           ok: true,
@@ -157,10 +156,11 @@ export async function runCli(
 
       case "destroy": {
         const session = await sessionFor(control, requireRef(positionals, "destroy"));
-        const result = await session.destroy({
+        const request: Parameters<ClientSession["destroy"]>[0] = {
           operationId: values["operation-id"] ?? generateOperationId("destroy"),
-          ...(values["discard-workspace"] === true ? { discardWorkspace: true } : {}),
-        });
+        };
+        if (values["discard-workspace"] === true) request.discardWorkspace = true;
+        const result = await session.destroy(request);
         return { ok: true, output: result };
       }
 
@@ -191,7 +191,9 @@ function toInt(value: string | undefined, fallback: number): number {
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
   const result = await runCli(argv);
   const text =
-    typeof result.output === "string" ? result.output : JSON.stringify(result.output, null, 2);
+    Object.prototype.toString.call(result.output) === "[object String]"
+      ? String(result.output)
+      : JSON.stringify(result.output, null, 2);
   if (result.ok) process.stdout.write(`${text}\n`);
   else process.stderr.write(`${text}\n`);
   process.exitCode = result.ok ? 0 : 1;

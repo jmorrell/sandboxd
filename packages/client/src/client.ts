@@ -134,7 +134,7 @@ export class SandboxdClientError extends Error {
  * having a second implementation here would be a way for the two ends to
  * disagree.
  */
-export function asSandboxdError(thrown: unknown): SandboxdError | null {
+export function asSandboxdError<T>(thrown: T): SandboxdError | null {
   if (thrown instanceof SandboxdClientError) return thrown.wire;
   return decodeWireError(thrown);
 }
@@ -146,7 +146,7 @@ export { decodeWireError };
  * protocol error is left alone — silently relabelling it would hide a genuine
  * transport or client bug.
  */
-export function rethrowTyped(thrown: unknown): never {
+export function rethrowTyped<T>(thrown: T): never {
   const wire = asSandboxdError(thrown);
   if (wire !== null) throw new SandboxdClientError(wire);
   throw thrown;
@@ -169,7 +169,8 @@ export const GRANT_ENV_VAR = "SANDBOXD_GRANT";
 export const STATE_ROOT_ENV_VAR = "SANDBOXD_STATE_ROOT";
 
 export function defaultStateRoot(env: NodeJS.ProcessEnv = process.env): string {
-  return env[STATE_ROOT_ENV_VAR] ?? `${env["HOME"] ?? "."}/.local/state/sandboxd`;
+  const configured = env[STATE_ROOT_ENV_VAR];
+  return configured === undefined ? `${env["HOME"] ?? "."}/.local/state/sandboxd` : configured;
 }
 
 export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -183,7 +184,7 @@ export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string 
  */
 export function readGrant(env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = env[GRANT_ENV_VAR];
-  if (typeof fromEnv === "string" && fromEnv.length > 0) return fromEnv;
+  if (fromEnv !== undefined && fromEnv.length > 0) return fromEnv;
   return readFileSync(join(defaultStateRoot(env), "dev-grant"), "utf8").trim();
 }
 
@@ -220,15 +221,19 @@ export function connect(options: ConnectOptions = {}): SandboxdConnection {
   // (send/close/addEventListener); the cast bridges the two type packages,
   // not two behaviours.
   const socket = new NodeWebSocket(url);
+  const rpcSocket = Object.assign(socket, {
+    dispatchEvent: (_event: Event): boolean => true,
+  });
   const bootstrap = newWebSocketRpcSession<ClientBootstrap>(
-    socket as unknown as Parameters<typeof newWebSocketRpcSession>[0],
+    rpcSocket,
   );
+  const clientBootstrap = bootstrap as ClientBootstrap;
 
   return {
     url,
-    bootstrap: bootstrap as unknown as ClientBootstrap,
+    bootstrap: clientBootstrap,
     authenticate: (grant: string) =>
-      typed(async () => (await bootstrap.authenticate(grant)) as unknown as ClientControl),
+      typed(async () => (await bootstrap.authenticate(grant)) as ClientControl),
     capabilities: (control: ClientControl) =>
       typed(async () => {
         const raw = await control.capabilities();
@@ -246,7 +251,7 @@ export function connect(options: ConnectOptions = {}): SandboxdConnection {
       }),
     close: () => {
       try {
-        (bootstrap as unknown as Disposable)[Symbol.dispose]?.();
+        bootstrap[Symbol.dispose]?.();
       } catch {
         /* already disposed */
       }

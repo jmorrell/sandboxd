@@ -15,6 +15,8 @@
  * operation kind.
  */
 
+import { z } from "zod";
+
 export const OPERATION_KINDS = [
   /** `SandboxControl.create` (§6). Capability-producing (§8.2). */
   "create",
@@ -45,8 +47,8 @@ export const OPERATION_KINDS = [
 
 export type OperationKind = (typeof OPERATION_KINDS)[number];
 
-const KIND_SET: ReadonlySet<string> = new Set<string>(OPERATION_KINDS);
+const OperationKindSchema = z.enum(OPERATION_KINDS);
 
-export function isOperationKind(value: unknown): value is OperationKind {
-  return typeof value === "string" && KIND_SET.has(value);
+export function isOperationKind<T>(value: T): value is T & OperationKind {
+  return OperationKindSchema.safeParse(value).success;
 }

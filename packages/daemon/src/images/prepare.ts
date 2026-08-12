@@ -3,7 +3,13 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { z } from "zod";
+
 import { IMAGE_REPOSITORY_PATTERN, PINNED_IMAGE_PATTERN } from "./reference.js";
+
+const BuildMetadataSchema = z.object({
+  "containerimage.digest": z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+});
 
 export type ImagePlatform = "linux/amd64" | "linux/arm64";
 
@@ -129,12 +135,15 @@ export async function prepareRepositoryImage(
       ],
     });
 
-    const metadata = JSON.parse(readFileSync(metadataFile, "utf8")) as Record<string, unknown>;
-    const digest = metadata["containerimage.digest"];
-    if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(digest)) {
+    const metadata = BuildMetadataSchema.safeParse(JSON.parse(readFileSync(metadataFile, "utf8")));
+    if (!metadata.success) {
       throw new Error("Docker build did not return a valid containerimage.digest");
     }
-    return { source: "dockerfile", image: `${imageRepository}@${digest}`, platform };
+    return {
+      source: "dockerfile",
+      image: `${imageRepository}@${metadata.data["containerimage.digest"]}`,
+      platform,
+    };
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }
