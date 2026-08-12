@@ -7,8 +7,10 @@ and stores both its journal and smolvm's persistent disks below
 
 ## Install or update
 
-The host needs Node 24, `/dev/kvm`, and a `kvm` group. Build the checked-out
-revision before installing it:
+The host needs Node 24 on the system PATH (`/usr/local/bin`, `/usr/bin`, or
+`/bin`), `/dev/kvm`, and a `kvm` group. A Node installation that exists only in
+an interactive user's profile is not visible to the service. Build the
+checked-out revision before installing it:
 
 ```sh
 npm ci

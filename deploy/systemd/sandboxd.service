@@ -15,7 +15,8 @@ EnvironmentFile=/etc/sandboxd/sandboxd.env
 Environment=HOME=/var/lib/sandboxd
 Environment=XDG_DATA_HOME=/var/lib/sandboxd/smol-data
 Environment=XDG_CACHE_HOME=/var/lib/sandboxd/smol-cache
-ExecStart=/usr/bin/node /opt/sandboxd/packages/daemon/dist/bin/sandboxd.js
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node /opt/sandboxd/packages/daemon/dist/bin/sandboxd.js
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
