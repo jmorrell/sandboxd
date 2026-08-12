@@ -157,7 +157,7 @@ describe("session lifecycle over the wire (§6)", () => {
     expect(SandboxInfoSchema.safeParse(created.info).success).toBe(true);
     expect(created.sessionRef).toMatch(/^sr_[A-Za-z0-9_-]{43}$/u);
     expect(created.info.state).toBe("ready");
-    expect(created.info.hasPreview).toBe(true);
+    expect(created.info.exposedPorts).toEqual([8787]);
 
     expect((await created.session.inspect()).sessionId).toBe(created.info.sessionId);
     expect((await created.session.stop("op-stop")).state).toBe("stopped");
@@ -222,8 +222,8 @@ describe("session lifecycle over the wire (§6)", () => {
     for (const method of ["preview"]) {
       expect(await codeOf(session[method]!()), method).toBe("backend-failure");
     }
-    // `exec` *is* served now (step 5a), so it validates its argument instead.
-    expect(await codeOf(session["exec"]!())).toBe("invalid-argument");
+    // `startCommand` is served now (step 5a), so it validates its argument instead.
+    expect(await codeOf(session["startCommand"]!())).toBe("invalid-argument");
     // And the sandbox is untouched by the attempts.
     expect((await created.session.inspect()).state).toBe("ready");
   });

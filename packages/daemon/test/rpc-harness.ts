@@ -130,7 +130,7 @@ export async function createRpcHarness(
 export function createRequest(operationId: string, preview = false) {
   return {
     operationId,
-    ...(preview ? { ports: [{ guest: 8787 as const }] } : {}),
+    ...(preview ? { exposePorts: [{ guest: 8787 as const }] } : {}),
   };
 }
 

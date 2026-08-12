@@ -2,7 +2,6 @@ import { describe, it } from "vitest";
 
 import {
   CommandEventSchema,
-  CommandEventsOptionsSchema,
   CommandInfoSchema,
   EVENT_DATA_MAX_BYTES,
 } from "../src/index.js";
@@ -20,9 +19,6 @@ const BASE_INFO = {
   sessionId: VALID_SANDBOX_ID,
   state: "running",
   createdAt: 1_700_000_000_000,
-  nextSequence: 1,
-  earliestRetainedSequence: 1,
-  spoolBytes: 0,
 } as const;
 
 describe("CommandInfo (§6.3, §9.3, §9.5)", () => {
@@ -35,9 +31,6 @@ describe("CommandInfo (§6.3, §9.3, §9.5)", () => {
         exitCode: 0,
         startedAt: 1_700_000_000_100,
         endedAt: 1_700_000_001_000,
-        nextSequence: 12,
-        earliestRetainedSequence: 4,
-        spoolBytes: 4096,
       }),
     ],
     [
@@ -72,16 +65,9 @@ describe("CommandInfo (§6.3, §9.3, §9.5)", () => {
     ["a negative exit code", withField(BASE_INFO, { exitCode: -1 })],
     ["an exit code over 255", withField(BASE_INFO, { exitCode: 256 })],
     ["a fractional exit code", withField(BASE_INFO, { exitCode: 1.5 })],
-    ["nextSequence of 0", withField(BASE_INFO, { nextSequence: 0 })],
-    ["a negative earliestRetainedSequence", withField(BASE_INFO, { earliestRetainedSequence: -1 })],
-    ["earliestRetainedSequence of 0", withField(BASE_INFO, { earliestRetainedSequence: 0 })],
-    ["negative spoolBytes", withField(BASE_INFO, { spoolBytes: -1 })],
-    ["fractional spoolBytes", withField(BASE_INFO, { spoolBytes: 1.5 })],
     ["a negative createdAt", withField(BASE_INFO, { createdAt: -1 })],
     ["missing commandId", without(BASE_INFO, "commandId")],
     ["missing state", without(BASE_INFO, "state")],
-    ["missing nextSequence", without(BASE_INFO, "nextSequence")],
-    ["missing spoolBytes", without(BASE_INFO, "spoolBytes")],
     ["the argv the caller supplied (not client-visible)", withField(BASE_INFO, { argv: ["ls"] })],
     ["env values (never leave the daemon, §6.1)", withField(BASE_INFO, { env: { A: "1" } })],
     ["an internal operationId", withField(BASE_INFO, { operationId: "op-1" })],
@@ -155,24 +141,5 @@ describe("CommandEvent (§6 key rules: strict discriminated union)", () => {
 
   it("rejects an unknown reason code on an error event", () => {
     expectRejects(CommandEventSchema, { sequence: 1, kind: "error", reasonCode: "oom-killed" });
-  });
-});
-
-describe("events({ after }) options (§6, §9.5)", () => {
-  it.each([
-    ["after 0 (replay from the beginning)", { after: 0 }],
-    ["a mid-stream cursor", { after: 128 }],
-  ])("accepts %s", (_label, value) => {
-    expectAccepts(CommandEventsOptionsSchema, value);
-  });
-
-  it.each([
-    ["a negative cursor", { after: -1 }],
-    ["a fractional cursor", { after: 1.5 }],
-    ["a missing cursor", {}],
-    ["an unknown key", { after: 0, limit: 10 }],
-    ["a string cursor", { after: "0" }],
-  ])("rejects %s", (_label, value) => {
-    expectRejects(CommandEventsOptionsSchema, value);
   });
 });

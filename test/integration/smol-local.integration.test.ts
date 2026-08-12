@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { SmolLocalBackend } from "../../packages/daemon/src/backend/smol-local.js";
 import { connect, asSandboxdError } from "../../packages/client/src/index.js";
 import type { ClientSession } from "../../packages/client/src/index.js";
-import type { CommandEvent } from "../../packages/protocol/src/index.js";
 import type { ExecStreamEvent, MachineSpec } from "../../packages/daemon/src/backend/types.js";
 import {
   JOB_PROTOCOL_VERSION,
@@ -265,12 +264,12 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       stage = "create-and-replay";
       const created = await control.create({
         operationId: "accept-create",
-        ports: [{ guest: 8787 }],
+        exposePorts: [{ guest: 8787 }],
       });
       rememberMachine(created.info.sessionId);
       const replay = await control.create({
         operationId: "accept-create",
-        ports: [{ guest: 8787 }],
+        exposePorts: [{ guest: 8787 }],
       });
       expect(replay.info.sessionId).toBe(created.info.sessionId);
       expect(replay.sessionRef).not.toBe(created.sessionRef);
@@ -291,13 +290,11 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         ],
       });
       expect((await isolated.command.wait()).state).toBe("succeeded");
-      const firstEvents = await readCommandEvents(await isolated.command.events({ after: 0 }));
-      const replayedEvents = await readCommandEvents(await isolated.command.events({ after: 0 }));
-      expect(commandText(firstEvents, "stdout")).toBe("guest-out");
-      expect(commandText(firstEvents, "stderr")).toBe("guest-err");
-      expect(replayedEvents.map((event) => event.sequence)).toEqual(
-        firstEvents.map((event) => event.sequence),
-      );
+      const firstOutput = await isolated.command.readOutput();
+      const replayedOutput = await isolated.command.readOutput();
+      expect(firstOutput.stdout).toBe("guest-out");
+      expect(firstOutput.stderr).toBe("guest-err");
+      expect(replayedOutput).toEqual(firstOutput);
       expect(existsSync(hostMarker)).toBe(false);
 
       stage = "workspace-upload";
@@ -485,19 +482,6 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
   }, 900_000);
 });
 
-async function readCommandEvents(stream: ReadableStream<CommandEvent>): Promise<CommandEvent[]> {
-  const events: CommandEvent[] = [];
-  for await (const event of stream) events.push(event);
-  return events;
-}
-
-function commandText(events: readonly CommandEvent[], kind: "stdout" | "stderr"): string {
-  return events
-    .filter((event) => event.kind === kind)
-    .map((event) => new TextDecoder().decode((event as { data: Uint8Array }).data))
-    .join("");
-}
-
 async function runSuccessful(session: ClientSession, operationId: string, argv: string[]): Promise<void> {
   const command = await session.startCommand({ operationId, argv });
   expect((await command.command.wait()).state).toBe("succeeded");
@@ -506,7 +490,7 @@ async function runSuccessful(session: ClientSession, operationId: string, argv: 
 async function commandOutput(session: ClientSession, operationId: string, argv: string[]): Promise<string> {
   const command = await session.startCommand({ operationId, argv });
   expect((await command.command.wait()).state).toBe("succeeded");
-  return commandText(await readCommandEvents(await command.command.events({ after: 0 })), "stdout");
+  return (await command.command.readOutput()).stdout;
 }
 
 describe.runIf(enabled && image !== undefined)(
@@ -538,7 +522,7 @@ describe.runIf(enabled && image !== undefined)(
         const summary = validateWorkspaceArchive(archive, { gzip: true });
         const created = await daemon.service.create("integration", {
           operationId: "create-wrangler-preview",
-          ports: [{ guest: 8787 }],
+          exposePorts: [{ guest: 8787 }],
         });
         sessionId = created.sessionId;
         const context = { ownerId: "integration", sessionId, fencingGeneration: 1 };

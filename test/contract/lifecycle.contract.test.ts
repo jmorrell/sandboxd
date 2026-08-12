@@ -52,7 +52,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
     harness();
     const created = await h.service.create(
       OWNER,
-      createRequest("op-create", { ports: [{ guest: 8787 }] }),
+      createRequest("op-create", { exposePorts: [{ guest: 8787 }] }),
     );
 
     expect(created.info.state).toBe("ready");
@@ -112,7 +112,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
     harness();
     const created = await h.service.create(
       OWNER,
-      createRequest("op-create", { ports: [{ guest: 8787 }] }),
+      createRequest("op-create", { exposePorts: [{ guest: 8787 }] }),
     );
     const machineName = machineNameOf(created.sessionId);
 

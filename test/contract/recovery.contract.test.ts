@@ -94,7 +94,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     harness();
     h.faults.armCrash(crashLabel(OPERATION_CRASH_POINTS.afterAdmit, "create"));
     await crashDuring(
-      h.service.create(OWNER, createRequest("op-create", { ports: [{ guest: 8787 }] })),
+      h.service.create(OWNER, createRequest("op-create", { exposePorts: [{ guest: 8787 }] })),
     );
 
     const sessionId = onlySessionId();
@@ -315,7 +315,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     harness();
     const created = await h.service.create(
       OWNER,
-      createRequest("op-create", { ports: [{ guest: 8787 }] }),
+      createRequest("op-create", { exposePorts: [{ guest: 8787 }] }),
     );
 
     h.faults.armCrash(crashLabel(OPERATION_CRASH_POINTS.afterAdmit, "destroy"));
@@ -632,7 +632,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     harness();
     const created = await h.service.create(
       OWNER,
-      createRequest("op-create", { ports: [{ guest: 8787 }] }),
+      createRequest("op-create", { exposePorts: [{ guest: 8787 }] }),
     );
     const machineName = machineNameOf(created.sessionId);
 

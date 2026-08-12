@@ -68,7 +68,7 @@ describe("sbx (§5)", () => {
       "600",
     ]);
     const info = (created.output as { info: Record<string, unknown> }).info;
-    expect(info["hasPreview"]).toBe(true);
+    expect(info["exposedPorts"]).toEqual([8787]);
     expect(info["resources"]).toMatchObject({
       configured: { cpus: 2, memoryMb: 3072, storageGb: 10 },
     });

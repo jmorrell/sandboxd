@@ -14,7 +14,7 @@ const SANDBOX_INFO = {
   displayName: VALID_DISPLAY_NAME,
   state: "ready",
   resources: { configured: { cpus: 1, memoryMb: 1024, storageGb: 4 } },
-  hasPreview: false,
+  exposedPorts: [],
   createdAt: 0,
   expiresAt: 14_400_000,
   workspaceGeneration: 0,
@@ -25,9 +25,6 @@ const COMMAND_INFO = {
   sessionId: VALID_SANDBOX_ID,
   state: "running",
   createdAt: 0,
-  nextSequence: 1,
-  earliestRetainedSequence: 1,
-  spoolBytes: 0,
 };
 
 describe("RestoredTarget info (§6, §6.3)", () => {

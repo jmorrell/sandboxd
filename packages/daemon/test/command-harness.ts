@@ -18,7 +18,7 @@ import { FakeBackend, FakeHost } from "../src/backend/fake.js";
 import { TestClock } from "../src/clock.js";
 import type { DaemonConfig } from "../src/config.js";
 import { createDaemonConfig } from "../src/config.js";
-import type { CreatedCommandRecord } from "../src/commands/service.js";
+import type { StartedCommandRecord } from "../src/commands/service.js";
 import { CommandService } from "../src/commands/service.js";
 import { CommandSpool } from "../src/commands/spool.js";
 import { TestFaultInjector } from "../src/faults.js";
@@ -50,7 +50,7 @@ export interface CommandHarness {
   readonly commands: CommandService;
   readonly spool: CommandSpool;
   readonly sessionId: string;
-  exec(argv: readonly string[], overrides?: Partial<ExecRequest>): Promise<CreatedCommandRecord>;
+  exec(argv: readonly string[], overrides?: Partial<ExecRequest>): Promise<StartedCommandRecord>;
   row(commandId: string): CommandRow;
   info(commandId: string): CommandInfo;
   /** Wait (in real time) until the command reaches a terminal state. */

@@ -108,22 +108,22 @@ describe("create (§8.5, §12)", () => {
   });
 
   it("allocates one loopback preview port per sandbox from 42000–42099 (§11)", async () => {
-    const a = await h.service.create(OWNER, createRequest("op-p1", { ports: [{ guest: 8787 }] }));
-    const b = await h.service.create(OWNER, createRequest("op-p2", { ports: [{ guest: 8787 }] }));
+    const a = await h.service.create(OWNER, createRequest("op-p1", { exposePorts: [{ guest: 8787 }] }));
+    const b = await h.service.create(OWNER, createRequest("op-p2", { exposePorts: [{ guest: 8787 }] }));
 
     const portA = row(a.sessionId)?.preview_host_port;
     const portB = row(b.sessionId)?.preview_host_port;
     expect(portA).toBe(h.config.previewHostPortRange.min);
     expect(portB).toBe(h.config.previewHostPortRange.min + 1);
-    expect(a.info.hasPreview).toBe(true);
+    expect(a.info.exposedPorts).toEqual([8787]);
 
     const ports = await h.backend.listPorts();
     expect(ports.map((p) => p.host).sort()).toEqual([portA, portB]);
   });
 
-  it("reports hasPreview false when no port is declared", async () => {
+  it("reports no exposed ports when none are declared", async () => {
     const created = await h.service.create(OWNER, createRequest("op-nop"));
-    expect(created.info.hasPreview).toBe(false);
+    expect(created.info.exposedPorts).toEqual([]);
     expect(row(created.sessionId)?.preview_host_port).toBeNull();
     expect(await h.backend.listPorts()).toEqual([]);
   });
@@ -235,7 +235,7 @@ describe("create failure (§8.4 pass 3 language)", () => {
     (h.backend as FakeBackend).setFailure("createMachine", "fail");
 
     const code = await codeOf(
-      h.service.create(OWNER, createRequest("op-boom", { ports: [{ guest: 8787 }] })),
+      h.service.create(OWNER, createRequest("op-boom", { exposePorts: [{ guest: 8787 }] })),
     );
     expect(code).toBe("backend-failure");
 
@@ -339,7 +339,7 @@ describe("destroy (§8.5)", () => {
   beforeEach(async () => {
     const created = await h.service.create(
       OWNER,
-      createRequest("op-create", { ports: [{ guest: 8787 }] }),
+      createRequest("op-create", { exposePorts: [{ guest: 8787 }] }),
     );
     sessionId = created.sessionId;
     machineName = row(sessionId)!.machine_name;

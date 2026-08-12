@@ -32,8 +32,8 @@ describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
     ["the minimal form", BASE_CREATE],
     ["a 24 h ttl (§8.5 max)", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX })],
     ["a 1 s ttl", withField(BASE_CREATE, { ttlSeconds: 1 })],
-    ["no ports", withField(BASE_CREATE, { ports: [] })],
-    ["the single predeclared preview port", withField(BASE_CREATE, { ports: [{ guest: PREVIEW_GUEST_PORT }] })],
+    ["no exposed ports", withField(BASE_CREATE, { exposePorts: [] })],
+    ["the single predeclared exposed port", withField(BASE_CREATE, { exposePorts: [{ guest: PREVIEW_GUEST_PORT }] })],
   ])("accepts %s", (_label, value) => {
     expectAccepts(CreateSandboxRequestSchema, value);
   });
@@ -43,10 +43,10 @@ describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
     ["ttlSeconds over 24 h", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX + 1 })],
     ["ttlSeconds of 0", withField(BASE_CREATE, { ttlSeconds: 0 })],
     ["fractional ttlSeconds", withField(BASE_CREATE, { ttlSeconds: 1.5 })],
-    ["two port declarations (§11: only one)", withField(BASE_CREATE, { ports: [{ guest: 8787 }, { guest: 8787 }] })],
-    ["a caller-chosen guest port", withField(BASE_CREATE, { ports: [{ guest: 3000 }] })],
-    ["a caller-chosen host port", withField(BASE_CREATE, { ports: [{ guest: 8787, host: 42000 }] })],
-    ["a caller-chosen address", withField(BASE_CREATE, { ports: [{ guest: 8787, address: "0.0.0.0" }] })],
+    ["two port declarations (§11: only one)", withField(BASE_CREATE, { exposePorts: [{ guest: 8787 }, { guest: 8787 }] })],
+    ["a caller-chosen guest port", withField(BASE_CREATE, { exposePorts: [{ guest: 3000 }] })],
+    ["a caller-chosen host port", withField(BASE_CREATE, { exposePorts: [{ guest: 8787, host: 42000 }] })],
+    ["a caller-chosen address", withField(BASE_CREATE, { exposePorts: [{ guest: 8787, address: "0.0.0.0" }] })],
     ["an unknown top-level key", withField(BASE_CREATE, { image: "alpine:3" })],
     ["a network request (§12 default-deny)", withField(BASE_CREATE, { network: true })],
     ["a caller-supplied displayName", withField(BASE_CREATE, { displayName: VALID_DISPLAY_NAME })],
@@ -101,7 +101,7 @@ const BASE_INFO = {
   displayName: VALID_DISPLAY_NAME,
   state: "ready",
   resources: { configured: { cpus: 1, memoryMb: 1024, storageGb: 4 } },
-  hasPreview: true,
+  exposedPorts: [8787],
   createdAt: 1_700_000_000_000,
   expiresAt: 1_700_014_400_000,
   workspaceGeneration: 0,
@@ -117,7 +117,7 @@ describe("SandboxInfo (§6.3: explicit client-visible fields)", () => {
     })],
     ["an expired sandbox", withField(BASE_INFO, { state: "expired" })],
     ["a destroyed sandbox", withField(BASE_INFO, { state: "destroyed" })],
-    ["no preview", withField(BASE_INFO, { hasPreview: false })],
+    ["no exposed ports", withField(BASE_INFO, { exposedPorts: [] })],
     ["a later workspace generation", withField(BASE_INFO, { workspaceGeneration: 7 })],
   ])("accepts %s", (_label, value) => {
     expectAccepts(SandboxInfoSchema, value);
@@ -133,7 +133,7 @@ describe("SandboxInfo (§6.3: explicit client-visible fields)", () => {
     ["a negative workspaceGeneration", withField(BASE_INFO, { workspaceGeneration: -1 })],
     ["a negative createdAt", withField(BASE_INFO, { createdAt: -1 })],
     ["missing expiresAt (§8.5: expiry always applies)", without(BASE_INFO, "expiresAt")],
-    ["missing hasPreview", without(BASE_INFO, "hasPreview")],
+    ["missing exposedPorts", without(BASE_INFO, "exposedPorts")],
     ["missing resources", without(BASE_INFO, "resources")],
     ["the owner id (authorization state, §8.6)", withField(BASE_INFO, { ownerId: "jmorrell" })],
     ["the fencing generation (§8.7)", withField(BASE_INFO, { fencingGeneration: 3 })],
