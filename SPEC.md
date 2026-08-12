@@ -459,9 +459,10 @@ For the personal deployment, a repository-root `Dockerfile` is trusted build
 input and may define a repository-specific image. The preparation step builds
 it, resolves the result to a digest, and hands that digest to daemon-owned
 configuration; callers still do not submit arbitrary OCI references to
-`Machine.create`. A root `Smolfile` may supply image/bootstrap intent, but the
-daemon retains its resource, port, mount, secret, network, and lifecycle
-policy. `.sandboxd` remains reserved and cannot hold repository configuration.
+`Machine.create`. Provider-specific machine definition formats are not part of
+the repository contract: sandboxd retains its resource, port, mount, secret,
+network, and lifecycle policy. `.sandboxd` remains reserved and cannot hold
+repository configuration.
 
 `sandboxd-admin prepare-image` implements the Dockerfile path outside the
 long-running daemon. It accepts a trusted repository root, a pinned fallback,
@@ -528,13 +529,13 @@ The fake, local-mac, and `debian-mbp` suites cover those mechanics. The
 deterministic repository fixture also passes materialization, a fresh guest
 `npm ci`, and the Wrangler preview smoke test. It contains a trusted root
 Dockerfile suitable for the explicit image-preparation path. The remaining
-ordering is:
+work is to build the thin OpenCode adapter in a neutral host directory,
+including the personal dedicated GitHub-token exception only when its
+redaction, scope, expiry, and revocation behavior are explicit.
 
-1. Add the constrained root `Smolfile` interpretation path; Dockerfile
-   detection, Buildx push, and digest pinning are complete.
-2. Build the thin OpenCode adapter in a neutral host directory, including the
-   personal dedicated GitHub-token exception only when its redaction, scope,
-   expiry, and revocation behavior are explicit.
+Repository materialization intentionally does not interpret provider-specific
+machine definitions. The portable paths are the configured default image and
+an operator-prepared OCI image built from a trusted root Dockerfile.
 
 ## 14. Decisions still open
 

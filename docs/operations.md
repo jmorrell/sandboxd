@@ -162,19 +162,17 @@ The resulting materialization policy is:
    references.
 3. Without a Dockerfile, use the configured Node/Wrangler base image and run a
    fresh `npm ci` after workspace upload.
-4. A root `Smolfile` may describe the base OCI image and initialization intent,
-   but it is not a Dockerfile build language. sandboxd must still enforce its
-   own CPU, memory, storage, port, mount, secret, egress, and lifecycle policy
-   rather than blindly forwarding every Smolfile field.
 
 `.sandboxd` remains reserved for daemon workspace metadata and is rejected in
-uploaded/downloaded archives. Consequently, repository configuration belongs
-at the repository root (`Dockerfile` or `Smolfile`), not under `.sandboxd`.
+uploaded/downloaded archives. The optional repository environment definition
+is therefore the root `Dockerfile`, not content under `.sandboxd`.
 
 Dockerfile detection, building, and digest resolution are implemented by
-`sandboxd-admin prepare-image`. Root `Smolfile` interpretation remains a later
-materialization slice. Prepared golden VMs and `forkBatch()` remain an
-optimization after correctness and image provenance are stable.
+`sandboxd-admin prepare-image`. sandboxd does not interpret provider-specific
+machine definition formats; providers consume the daemon-selected OCI image
+and sandboxd's own resource and lifecycle policy. Prepared golden VMs and
+`forkBatch()` remain an optimization after correctness and image provenance
+are stable.
 
 ## Acceptance on Debian
 
