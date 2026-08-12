@@ -124,7 +124,7 @@ export async function runCli(
           ...(values["ttl-seconds"] === undefined
             ? {}
             : { ttlSeconds: toInt(values["ttl-seconds"], 14_400) }),
-          ...(values.preview === true ? { ports: [{ guest: 8787 as const }] } : {}),
+          ...(values.preview === true ? { exposePorts: [{ guest: 8787 as const }] } : {}),
         };
         const created = await control.create(request);
         return {

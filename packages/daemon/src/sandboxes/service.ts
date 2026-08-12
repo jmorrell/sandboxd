@@ -41,7 +41,6 @@ import type {
   CreateSandboxRequest,
   DestroyResult,
   Permission,
-  PreviewInfo,
   SandboxInfo,
   SandboxState,
 } from "@sandboxd/protocol";
@@ -50,7 +49,6 @@ import {
   DestroyResultSchema,
   PERMISSIONS,
   PermissionPolicySchema,
-  PreviewInfoSchema,
   SandboxInfoSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
@@ -281,7 +279,13 @@ export class SandboxService {
   }
 
   /** Return the predeclared loopback mapping without probing or waking the VM. */
-  async preview(sessionId: string): Promise<PreviewInfo> {
+  async preview(sessionId: string): Promise<{
+    displayName: string;
+    guestPort: 8787;
+    localUrl: string;
+    access: "loopback-unauthenticated";
+    protocols: readonly ["http", "websocket", "tcp"];
+  }> {
     if (this.#backend.id !== "smol-local") {
       throw failure(createSandboxdError("backend-failure", { retryable: false }), {
         internalReason: "preview-backend-unsupported",
@@ -291,13 +295,13 @@ export class SandboxService {
     if (row.preview_host_port === null || row.preview_guest_port === null || row.state === "destroyed") {
       throw failure(createSandboxdError("invalid-state"), { internalReason: "preview-unavailable" });
     }
-    return PreviewInfoSchema.parse({
+    return {
       displayName: row.display_name,
-      guestPort: row.preview_guest_port,
+      guestPort: 8787,
       localUrl: `http://127.0.0.1:${row.preview_host_port}`,
       access: "loopback-unauthenticated",
       protocols: ["http", "websocket", "tcp"],
-    });
+    };
   }
 
   // ------------------------------------------------------------------------
@@ -307,7 +311,7 @@ export class SandboxService {
   async create(ownerId: string, request: CreateSandboxRequest): Promise<CreatedSandboxRecord> {
     const req = parseWith(CreateSandboxRequestSchema, request, "create-request-invalid");
     const ttlSeconds = req.ttlSeconds ?? this.#config.ttlSecondsDefault;
-    const wantsPreview = (req.ports ?? []).length > 0;
+    const wantsPreview = (req.exposePorts ?? []).length > 0;
 
     // Assigned inside the admit transaction; read by effect/resolve/compensate,
     // all of which run in the same `runOperation` call.
@@ -329,7 +333,7 @@ export class SandboxService {
       fencingGeneration: null,
       params: {
         ttlSeconds: req.ttlSeconds ?? null,
-        ports: req.ports ?? [],
+        exposePorts: req.exposePorts ?? [],
       },
       admit: (ctx) => {
         this.#admitCreate(ctx.db, ctx.now, ownerId, req, ttlSeconds, wantsPreview, (assigned) => {
@@ -353,7 +357,7 @@ export class SandboxService {
             ports:
               hostPort === null
                 ? []
-                : (req.ports ?? []).map((port) => ({ guest: port.guest, host: hostPort as number })),
+                : (req.exposePorts ?? []).map((port) => ({ guest: port.guest, host: hostPort as number })),
           });
           await initializeWorkspaceLayout(this.#backend, handle);
         } catch (error) {
@@ -381,7 +385,7 @@ export class SandboxService {
             cpus: this.#config.resourceAllocation.cpus,
             memoryMb: this.#config.resourceAllocation.memoryMb,
             storageGb: this.#config.resourceAllocation.storageGb,
-            hasPreview: wantsPreview,
+            exposedPorts: wantsPreview ? [8787] : [],
             latencyMs: ctx.now - (loadSandboxRow(ctx.db, sessionId)?.created_at ?? ctx.now),
           },
           now: ctx.now,
@@ -525,7 +529,7 @@ export class SandboxService {
     const sessionId = this.#ids.sandboxId();
     const machineName = machineNameFor(displayName);
     const hostPort = wantsPreview ? this.#allocateHostPort(db) : null;
-    const guestPort = wantsPreview ? ((req.ports ?? [])[0]?.guest ?? null) : null;
+  const guestPort = wantsPreview ? ((req.exposePorts ?? [])[0]?.guest ?? null) : null;
 
     db.prepare(
       `INSERT INTO sandboxes (session_id, display_name, machine_name, owner_id, state,

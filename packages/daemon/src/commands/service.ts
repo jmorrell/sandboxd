@@ -131,7 +131,7 @@ export interface ExecCommandRequest {
   readonly request: ExecRequest;
 }
 
-export interface CreatedCommandRecord {
+export interface StartedCommandRecord {
   readonly commandId: string;
   /** §8.6 command ref, `command.read|command.cancel` (§6). */
   readonly commandRef: string;
@@ -238,11 +238,19 @@ export class CommandService implements CommandRuntime {
     return toCommandInfo(requireCommandRow(this.#journal.db, commandId));
   }
 
+  listCommands(sessionId: string): CommandInfo[] {
+    const rows = this.#journal.queryAll<CommandRow>(
+      `SELECT * FROM commands WHERE session_id = ? ORDER BY created_at DESC, command_id DESC`,
+      sessionId,
+    );
+    return rows.map((row) => toCommandInfo(row));
+  }
+
   // ------------------------------------------------------------------------
   // exec (§9.1, §9.2, §9.6)
   // ------------------------------------------------------------------------
 
-  async exec(request: ExecCommandRequest): Promise<CreatedCommandRecord> {
+  async exec(request: ExecCommandRequest): Promise<StartedCommandRecord> {
     const parsed = ExecRequestSchema.safeParse(request.request);
     if (!parsed.success) {
       throw failure(createSandboxdError("invalid-argument"), {
@@ -257,7 +265,7 @@ export class CommandService implements CommandRuntime {
     let machineName = "";
     let launched: LaunchOutcome | null = null;
 
-    const outcome = await runOperation<JsonObject, CreatedCommandRecord>(this.#env, {
+    const outcome = await runOperation<JsonObject, StartedCommandRecord>(this.#env, {
       ownerId: request.ownerId,
       operationId: req.operationId,
       kind: "exec",

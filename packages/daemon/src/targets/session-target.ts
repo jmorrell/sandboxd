@@ -23,10 +23,11 @@
 
 import type {
   ArchiveStream,
+  CommandInfo,
   DestroyResult,
   ExecRequest,
   Permission,
-  PreviewInfo,
+  ExposedPort,
   PutWorkspaceRequest,
   SandboxInfo,
   WorkspaceRevision,
@@ -36,7 +37,7 @@ import { CheckpointIdSchema, OperationIdSchema, createSandboxdError } from "@san
 
 import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
-import type { CommandService, CreatedCommandRecord } from "../commands/service.js";
+import type { CommandService, StartedCommandRecord } from "../commands/service.js";
 import { requireCommandRow } from "../commands/rows.js";
 import { currentGeneration, requirePermission } from "../refs/permissions.js";
 import type { SandboxService } from "../sandboxes/service.js";
@@ -50,13 +51,13 @@ import type { WorkspaceService } from "../workspaces/service.js";
  */
 export const SESSION_PERMISSIONS = Object.freeze({
   inspect: "inspect",
-  exec: "exec",
+  startCommand: "exec",
   command: "command.read",
   putWorkspace: "workspace.write",
   getWorkspace: "workspace.read",
   checkpointWorkspace: "workspace.read",
   restoreWorkspaceCheckpoint: "workspace.write",
-  preview: "inspect",
+  exposedPort: "inspect",
   stop: "lifecycle",
   start: "lifecycle",
   destroy: "lifecycle",
@@ -164,9 +165,11 @@ export class SessionTarget {
     return this.#ctx.service.inspect(this.#state.sessionId);
   }
 
-  async preview(): Promise<PreviewInfo> {
-    this.#require(SESSION_PERMISSIONS.preview);
-    return this.#ctx.service.preview(this.#state.sessionId);
+  async exposedPort(_guestPort: 8787): Promise<ExposedPort> {
+    this.#require(SESSION_PERMISSIONS.exposedPort);
+    throw failure(createSandboxdError("backend-failure", { retryable: false }), {
+      internalReason: "https-ingress-unsupported",
+    });
   }
 
   async stop(operationId: string): Promise<SandboxInfo> {
@@ -206,8 +209,8 @@ export class SessionTarget {
   }
 
   /** §6: `exec(req: ExecRequest)`. §9.1's bounds are the protocol schema's. */
-  async exec(request: ExecRequest): Promise<CreatedCommandRecord> {
-    this.#require(SESSION_PERMISSIONS.exec);
+  async startCommand(request: ExecRequest): Promise<StartedCommandRecord> {
+    this.#require(SESSION_PERMISSIONS.startCommand);
     return this.#requireCommands().exec({
       ownerId: this.#state.ownerId,
       sessionId: this.#state.sessionId,
@@ -216,10 +219,12 @@ export class SessionTarget {
     });
   }
 
-  /** Public name for the single asynchronous managed-command path. */
-  startCommand(request: ExecRequest): Promise<CreatedCommandRecord> {
-    return this.exec(request);
+  async listCommands(): Promise<CommandInfo[]> {
+    this.#require(SESSION_PERMISSIONS.command);
+    return this.#requireCommands().listCommands(this.#state.sessionId);
   }
+
+  /** Public name for the single asynchronous managed-command path. */
 
   async putWorkspace(
     request: PutWorkspaceRequest,

@@ -69,18 +69,26 @@ export function requireCommandRow(db: DatabaseSync, commandId: string): CommandR
  * `argv_json`, `env_names_json`, `cwd`.
  */
 export function toCommandInfo(row: CommandRow): CommandInfo {
-  return CommandInfoSchema.parse({
+  const info: {
+    commandId: string;
+    sessionId: string;
+    state: CommandRow["state"];
+    exitCode?: number;
+    reasonCode?: CommandRow["reason_code"];
+    cancelCause?: CommandRow["cancel_cause"];
+    createdAt: number;
+    startedAt?: number;
+    endedAt?: number;
+  } = {
     commandId: row.command_id,
     sessionId: row.session_id,
     state: row.state,
-    ...(row.exit_code === null ? {} : { exitCode: row.exit_code }),
-    ...(row.reason_code === null ? {} : { reasonCode: row.reason_code }),
-    ...(row.cancel_cause === null ? {} : { cancelCause: row.cancel_cause }),
     createdAt: row.created_at,
-    ...(row.started_at === null ? {} : { startedAt: row.started_at }),
-    ...(row.ended_at === null ? {} : { endedAt: row.ended_at }),
-    nextSequence: row.next_sequence,
-    earliestRetainedSequence: row.earliest_retained_sequence,
-    spoolBytes: row.spool_bytes,
-  });
+  };
+  if (row.exit_code !== null) info.exitCode = row.exit_code;
+  if (row.reason_code !== null) info.reasonCode = row.reason_code;
+  if (row.cancel_cause !== null) info.cancelCause = row.cancel_cause;
+  if (row.started_at !== null) info.startedAt = row.started_at;
+  if (row.ended_at !== null) info.endedAt = row.ended_at;
+  return CommandInfoSchema.parse(info);
 }

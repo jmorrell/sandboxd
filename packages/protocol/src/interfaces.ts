@@ -12,8 +12,8 @@
 
 import type { BackendCapabilities } from "./capabilities.js";
 import type {
-  CommandEvent,
-  CommandEventsOptions,
+  CommandOutput,
+  CommandOutputEvent,
   CommandInfo,
   ExecRequest,
 } from "./schemas/command.js";
@@ -23,7 +23,7 @@ import type {
   DestroyResult,
   SandboxInfo,
 } from "./schemas/sandbox.js";
-import type { PreviewInfo } from "./schemas/preview.js";
+import type { ExposedPort } from "./schemas/preview.js";
 import type {
   PutWorkspaceRequest,
   WorkspaceCheckpoint,
@@ -60,7 +60,7 @@ export interface CreatedSandbox {
   info: SandboxInfo;
 }
 
-export interface CreatedCommand {
+export interface StartedCommand {
   command: Command;
   commandRef: string;
   info: CommandInfo;
@@ -74,9 +74,8 @@ export type RestoredTarget =
 /** SPEC.md §6. */
 export interface SandboxSession {
   inspect(): Promise<SandboxInfo>;
-  startCommand(req: ExecRequest): Promise<CreatedCommand>;
-  /** @deprecated Use `startCommand`; retained during the PoC transition. */
-  exec(req: ExecRequest): Promise<CreatedCommand>;
+  startCommand(req: ExecRequest): Promise<StartedCommand>;
+  listCommands(): Promise<CommandInfo[]>;
   /** Must belong to THIS session [R1-2]. */
   command(commandId: string): Promise<Command>;
   putWorkspace(
@@ -89,7 +88,7 @@ export interface SandboxSession {
     operationId: string,
     checkpointId: string,
   ): Promise<WorkspaceRevision>;
-  preview(): Promise<PreviewInfo>;
+  exposedPort(guestPort: 8787): Promise<ExposedPort>;
   stop(operationId: string): Promise<void>;
   start(operationId: string): Promise<void>;
   destroy(req: DestroySandboxRequest): Promise<DestroyResult>;
@@ -100,6 +99,7 @@ export interface Command {
   inspect(): Promise<CommandInfo>;
   /** Wait until the command reaches a terminal state. */
   wait(): Promise<CommandInfo>;
-  events(opts: CommandEventsOptions): Promise<ReadableStream<CommandEvent>>;
+  readOutput(req?: { maxBytes?: number }): Promise<CommandOutput>;
+  followOutput(): Promise<ReadableStream<CommandOutputEvent>>;
   cancel(operationId: string): Promise<CommandInfo>;
 }

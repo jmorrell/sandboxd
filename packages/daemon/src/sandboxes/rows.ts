@@ -65,7 +65,7 @@ export function requireSandboxRow(db: DatabaseSync, sessionId: string): SandboxR
  * table has no column for it. Flagged as a spec gap in step 2a and still open.
  */
 export function toSandboxInfo(row: SandboxRow): SandboxInfo {
-  return SandboxInfoSchema.parse({
+  const info: Record<string, unknown> = {
     sessionId: row.session_id,
     displayName: row.display_name,
     state: row.state,
@@ -76,10 +76,11 @@ export function toSandboxInfo(row: SandboxRow): SandboxInfo {
         storageGb: row.storage_gb,
       },
     },
-    hasPreview: row.preview_guest_port !== null,
+    exposedPorts: row.preview_guest_port === null ? [] : [8787],
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     workspaceGeneration: row.workspace_generation,
-    ...(row.last_error_code === null ? {} : { lastErrorCode: row.last_error_code }),
-  });
+  };
+  if (row.last_error_code !== null) info.lastErrorCode = row.last_error_code;
+  return SandboxInfoSchema.parse(info);
 }

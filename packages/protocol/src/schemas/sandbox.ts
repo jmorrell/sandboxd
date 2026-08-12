@@ -55,10 +55,10 @@ export const SandboxResourceRequestSchema = z.strictObject({
 export type SandboxResourceRequest = z.infer<typeof SandboxResourceRequestSchema>;
 
 // --------------------------------------------------------------------------
-// Preview port declaration (SPEC.md §11)
+// Exposed port declaration (portable HTTPS ingress)
 // --------------------------------------------------------------------------
 
-/** SPEC.md §11: "`create` may declare `ports: [{ guest: 8787 }]` (only 8787)." */
+/** Milestone one permits only guest port 8787 and at most one declaration. */
 export const PREVIEW_GUEST_PORT = 8787 as const;
 
 export const PortDeclarationSchema = z.strictObject({
@@ -89,7 +89,7 @@ export const CreateSandboxRequestSchema = z.strictObject({
    * of 24 h, so omission is meaningful and the default is not encoded here.
    */
   ttlSeconds: z.int().min(1).max(TTL_SECONDS_MAX).optional(),
-  ports: PortDeclarationsSchema.optional(),
+  exposePorts: PortDeclarationsSchema.optional(),
 });
 
 export type CreateSandboxRequest = z.infer<typeof CreateSandboxRequestSchema>;
@@ -151,8 +151,8 @@ export const SandboxInfoSchema = z.strictObject({
   /** SPEC.md §6.1 [TL-10]: structured condition behind the current state. */
   stateReasonCode: SandboxReasonCodeSchema.optional(),
   resources: SandboxResourceInfoSchema,
-  /** Whether this sandbox declared the §11 preview port at create time. */
-  hasPreview: z.boolean(),
+  /** Guest ports declared for exposed HTTPS ingress. */
+  exposedPorts: z.array(z.literal(PREVIEW_GUEST_PORT)),
   createdAt: EpochMillisSchema,
   /** SPEC.md §8.5: expiry is journal-clock-based and always set. */
   expiresAt: EpochMillisSchema,

@@ -26,22 +26,23 @@ import { RpcTarget } from "capnweb";
 import type {
   BackendCapabilities,
   ArchiveStream,
-  CommandEvent,
+  CommandOutput,
+  CommandOutputEvent,
   CommandInfo,
   DestroyResult,
   ExecRequest,
   PutWorkspaceRequest,
-  PreviewInfo,
+  ExposedPort,
   SandboxInfo,
   WorkspaceRevision,
   WorkspaceCheckpoint,
 } from "@sandboxd/protocol";
 import {
-  CommandEventsOptionsSchema,
   CommandIdSchema,
   CreateSandboxRequestSchema,
   DestroySandboxRequestSchema,
   ExecRequestSchema,
+  ReadOutputRequestSchema,
   PutWorkspaceRequestSchema,
   CheckpointIdSchema,
   createSandboxdError,
@@ -329,8 +330,15 @@ export class SessionRpcTarget extends RpcTarget {
     return guard(this.#connection.calls, () => this.#target.inspect());
   }
 
-  preview(): Promise<PreviewInfo> {
-    return guard(this.#connection.calls, () => this.#target.preview());
+  exposedPort(guestPort: unknown): Promise<ExposedPort> {
+    return guard(this.#connection.calls, () => {
+      if (guestPort !== 8787) {
+        throw failure(createSandboxdError("invalid-argument"), {
+          internalReason: "guest-port-invalid",
+        });
+      }
+      return this.#target.exposedPort(8787);
+    });
   }
 
   stop(operationId: unknown): Promise<SandboxInfo> {
@@ -365,22 +373,7 @@ export class SessionRpcTarget extends RpcTarget {
     });
   }
 
-  /** §6: `exec(req: ExecRequest)` → `CreatedCommand`. Requires `exec` (§6). */
-  exec(request: unknown): Promise<CreatedCommandResponse> {
-    return guard(this.#connection.calls, async () => {
-      const req = validate<ExecRequest>(ExecRequestSchema, request, "exec-request-invalid");
-      const created = await this.#target.exec(req);
-      const command = await this.#target.command(created.commandId);
-      return {
-        command: new CommandRpcTarget(this.#ctx, this.#connection, command),
-        commandRef: created.commandRef,
-        info: created.info,
-      };
-    });
-  }
-
-  /** Start a managed command; `exec` remains a temporary PoC alias. */
-  startCommand(request: unknown): Promise<CreatedCommandResponse> {
+  startCommand(request: unknown): Promise<StartedCommandResponse> {
     return guard(this.#connection.calls, async () => {
       const req = validate<ExecRequest>(ExecRequestSchema, request, "exec-request-invalid");
       const created = await this.#target.startCommand(req);
@@ -391,6 +384,10 @@ export class SessionRpcTarget extends RpcTarget {
         info: created.info,
       };
     });
+  }
+
+  listCommands(): Promise<CommandInfo[]> {
+    return guard(this.#connection.calls, () => this.#target.listCommands());
   }
 
   putWorkspace(request: unknown, archive: ArchiveStream): Promise<WorkspaceRevision> {
@@ -421,8 +418,8 @@ export class SessionRpcTarget extends RpcTarget {
   }
 }
 
-/** §6: `CreatedCommand { command, commandRef, info }`. */
-export interface CreatedCommandResponse {
+/** §6: `StartedCommand { command, commandRef, info }`. */
+export interface StartedCommandResponse {
   readonly command: CommandRpcTarget;
   readonly commandRef: string;
   readonly info: CommandInfo;
@@ -465,25 +462,20 @@ export class CommandRpcTarget extends RpcTarget {
     return guard(this.#connection.calls, () => this.#target.wait());
   }
 
-  /**
-   * §6: `events(opts: { after: number })`.
-   *
-   * Cap'n Web serializes `ReadableStream` with automatic flow control, so the
-   * §9.5 subscriber queue and the transport's backpressure are complementary
-   * rather than redundant: the queue bounds what the daemon buffers for a
-   * subscriber that stops reading, and `subscriber-lagged` is what a caller
-   * sees when it does.
-   *
-   * §6.2: "Event streams idle-time-out after 10 min (resumable by cursor)".
-   */
-  events(options: unknown): Promise<ReadableStream<CommandEvent>> {
+  readOutput(request: unknown): Promise<CommandOutput> {
     return guard(this.#connection.calls, async () => {
-      const opts = validate<{ after: number }>(
-        CommandEventsOptionsSchema,
-        options,
-        "events-options-invalid",
+      const req = validate<{ maxBytes?: number }>(
+        ReadOutputRequestSchema,
+        request ?? {},
+        "read-output-request-invalid",
       );
-      const subscription = await this.#target.events(opts.after);
+      return this.#target.readOutput(req.maxBytes);
+    });
+  }
+
+  followOutput(): Promise<ReadableStream<CommandOutputEvent>> {
+    return guard(this.#connection.calls, async () => {
+      const subscription = await this.#target.followOutput();
       return toReadableStream(subscription, this.#ctx);
     });
   }
@@ -506,9 +498,9 @@ export class CommandRpcTarget extends RpcTarget {
  * subscriber open indefinitely.
  */
 function toReadableStream(
-  subscription: { events: AsyncIterable<CommandEvent>; cancel(): void },
+  subscription: { events: AsyncIterable<CommandOutputEvent>; cancel(): void },
   ctx: RpcContext,
-): ReadableStream<CommandEvent> {
+): ReadableStream<CommandOutputEvent> {
   const iterator = subscription.events[Symbol.asyncIterator]();
   let idleTimer: ReturnType<Clock["setTimer"]> | null = null;
   let idledOut = false;
@@ -521,7 +513,7 @@ function toReadableStream(
     });
   };
 
-  return new ReadableStream<CommandEvent>({
+  return new ReadableStream<CommandOutputEvent>({
     start: () => {
       armIdle();
     },
@@ -547,5 +539,5 @@ function toReadableStream(
   });
 }
 
-/** §6.2: "Event streams idle-time-out after 10 min (resumable by cursor)". */
+/** Best-effort output streams idle out after ten minutes. */
 export const EVENT_STREAM_IDLE_TIMEOUT_MS = 600_000;

@@ -30,14 +30,15 @@ import { WebSocket as NodeWebSocket } from "ws";
 import type {
   BackendCapabilities,
   ArchiveStream,
-  CommandEvent,
+  CommandOutput,
+  CommandOutputEvent,
   CommandInfo,
   CreateSandboxRequest,
   DestroyResult,
   DestroySandboxRequest,
   ExecRequest,
   PutWorkspaceRequest,
-  PreviewInfo,
+  ExposedPort,
   SandboxInfo,
   WorkspaceRevision,
   WorkspaceCheckpoint,
@@ -58,13 +59,13 @@ export interface ClientCommand {
   inspect(): Promise<CommandInfo>;
   /** Wait until the command reaches a terminal state. */
   wait(): Promise<CommandInfo>;
-  /** §6: `events({ after })`. Cap'n Web streams this with flow control. */
-  events(options: { after: number }): Promise<ReadableStream<CommandEvent>>;
+  readOutput(request?: { maxBytes?: number }): Promise<CommandOutput>;
+  followOutput(): Promise<ReadableStream<CommandOutputEvent>>;
   /** §6, §9.4. §8.7 makes this a write, so a stale ref is `fenced`. */
   cancel(operationId: string): Promise<CommandInfo>;
 }
 
-export interface ClientCreatedCommand {
+export interface ClientStartedCommand {
   command: ClientCommand;
   commandRef: string;
   info: CommandInfo;
@@ -73,9 +74,8 @@ export interface ClientCreatedCommand {
 export interface ClientSession {
   inspect(): Promise<SandboxInfo>;
   /** Start a managed command and return its handle after launch. */
-  startCommand(request: ExecRequest): Promise<ClientCreatedCommand>;
-  /** @deprecated Use `startCommand`. */
-  exec(request: ExecRequest): Promise<ClientCreatedCommand>;
+  startCommand(request: ExecRequest): Promise<ClientStartedCommand>;
+  listCommands(): Promise<CommandInfo[]>;
   stop(operationId: string): Promise<SandboxInfo>;
   start(operationId: string): Promise<SandboxInfo>;
   destroy(request: DestroySandboxRequest): Promise<DestroyResult>;
@@ -84,7 +84,7 @@ export interface ClientSession {
   getWorkspace(): Promise<ArchiveStream>;
   checkpointWorkspace(operationId: string): Promise<WorkspaceCheckpoint>;
   restoreWorkspaceCheckpoint(operationId: string, checkpointId: string): Promise<WorkspaceRevision>;
-  preview(): Promise<PreviewInfo>;
+  exposedPort(guestPort: 8787): Promise<ExposedPort>;
 }
 
 export interface ClientCreatedSandbox {

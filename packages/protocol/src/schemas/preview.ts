@@ -1,77 +1,52 @@
-/**
- * `PreviewInfo`. SPEC.md §11.
- */
+/** HTTPS ingress for a sandbox guest port. */
 
 import { z } from "zod";
 
 import { DisplayNameSchema } from "../identifiers.js";
 import { PREVIEW_GUEST_PORT } from "./sandbox.js";
 
-/** SPEC.md §11: the daemon allocates a host port from 42000–42099. */
+/** Legacy local allocation policy; not part of the portable ExposedPort URL. */
 export const PREVIEW_HOST_PORT_RANGE = Object.freeze({ min: 42_000, max: 42_099 });
 
-/**
- * The loopback URL form. SPEC.md §11 requires loopback binding [A0 F8] and
- * §2 records that the port is reachable by any local user.
- *
- * Judgment call: the URL is validated as `http://127.0.0.1:<port>` with an
- * optional path, and the port is only required to be a valid TCP port — not
- * constrained to {@link PREVIEW_HOST_PORT_RANGE}. The 42000–42099 window is
- * daemon allocation policy (§11), and pinning it in the protocol would make
- * widening the pool a protocol change. The literal `127.0.0.1` (rather than
- * `localhost`) is required so the address cannot be resolver-dependent.
- */
-export const LOOPBACK_URL_PATTERN = /^http:\/\/127\.0\.0\.1:(\d{1,5})(\/[\x21-\x7e]*)?$/u;
+export const EXPOSED_PORT_PROTOCOLS = ["http", "websocket"] as const;
+export type ExposedPortProtocol = (typeof EXPOSED_PORT_PROTOCOLS)[number];
+export const ExposedPortProtocolSchema = z.enum(EXPOSED_PORT_PROTOCOLS);
 
-export const LoopbackUrlSchema = z
+export const EXPOSED_PORT_ACCESS = [
+  "sandboxd-authenticated",
+  "provider-authenticated",
+  "public",
+] as const;
+export type ExposedPortAccess = (typeof EXPOSED_PORT_ACCESS)[number];
+export const ExposedPortAccessSchema = z.enum(EXPOSED_PORT_ACCESS);
+
+/** Provider or sandboxd-owned HTTPS endpoint; credentials never travel in it. */
+export const ExposedPortUrlSchema = z
   .string()
   .max(2048)
-  .regex(LOOPBACK_URL_PATTERN, {
-    error: "localUrl must be an http://127.0.0.1:<port> loopback URL",
+  .url()
+  .refine((value) => value.startsWith("https://"), {
+    error: "url must be an HTTPS endpoint",
   })
-  .refine(
-    (value) => {
-      const match = LOOPBACK_URL_PATTERN.exec(value);
-      if (match === null) return false;
-      const port = Number(match[1]);
-      return Number.isInteger(port) && port >= 1 && port <= 65_535;
-    },
-    { error: "localUrl port must be in 1–65535" },
-  );
+  .refine((value) => {
+    const parsed = new URL(value);
+    return parsed.username.length === 0 && parsed.password.length === 0;
+  }, {
+    error: "url must not contain credentials",
+  });
 
-export const PREVIEW_PROTOCOLS = ["http", "websocket", "tcp"] as const;
-export type PreviewProtocol = (typeof PREVIEW_PROTOCOLS)[number];
-export const PreviewProtocolSchema = z.enum(PREVIEW_PROTOCOLS);
-
-/**
- * Transcribed from SPEC.md §11:
- *
- * ```ts
- * interface PreviewInfo {
- *   displayName: string;
- *   guestPort: 8787;
- *   localUrl: string;
- *   access: "loopback-unauthenticated";
- *   protocols: ("http" | "websocket" | "tcp")[];
- * }
- * ```
- *
- * `access` is a literal so a backend can never quietly imply a stronger
- * guarantee: §11 states "A backend must not advertise `authenticated: true`
- * when it returns only an unguessable or loopback URL."
- */
-export const PreviewInfoSchema = z.strictObject({
+export const ExposedPortSchema = z.strictObject({
   displayName: DisplayNameSchema,
   guestPort: z.literal(PREVIEW_GUEST_PORT),
-  localUrl: LoopbackUrlSchema,
-  access: z.literal("loopback-unauthenticated"),
+  url: ExposedPortUrlSchema,
+  access: ExposedPortAccessSchema,
   protocols: z
-    .array(PreviewProtocolSchema)
+    .array(ExposedPortProtocolSchema)
     .min(1)
-    .max(PREVIEW_PROTOCOLS.length)
+    .max(EXPOSED_PORT_PROTOCOLS.length)
     .refine((values) => new Set(values).size === values.length, {
       error: "protocols must not contain duplicates",
     }),
 });
 
-export type PreviewInfo = z.infer<typeof PreviewInfoSchema>;
+export type ExposedPort = z.infer<typeof ExposedPortSchema>;

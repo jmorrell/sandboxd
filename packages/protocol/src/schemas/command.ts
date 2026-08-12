@@ -1,20 +1,19 @@
 /**
- * Command wire types: `ExecRequest`, `CommandInfo`, `CommandEvent`.
- * SPEC.md §6, §6.3, §9.1, §9.3, §9.5.
+ * Command wire types: `ExecRequest`, `CommandInfo`, and retained output.
+ * The daemon's smol spool may use sequenced events internally, but those
+ * cursors are deliberately not part of the portable wire contract.
  */
 
 import { z } from "zod";
 
 import { CommandIdSchema, OperationIdSchema, SandboxIdSchema } from "../identifiers.js";
 import {
-  ByteSizeSchema,
   containsControlCharacter,
   containsNul,
   EpochMillisSchema,
   isWithinWorkspace,
   KIB,
   MIB,
-  SequenceCursorSchema,
   SequenceSchema,
   utf8ByteLength,
 } from "../primitives.js";
@@ -185,21 +184,12 @@ export const CommandInfoSchema = z.strictObject({
   startedAt: EpochMillisSchema.optional(),
   /** Set by the §9.3 terminal transaction. */
   endedAt: EpochMillisSchema.optional(),
-  /**
-   * §9.5: the next sequence the spool writer will allocate. 1 before any
-   * event exists, so the highest committed sequence is `nextSequence - 1`.
-   */
-  nextSequence: SequenceSchema,
-  /** §9.5: the resume floor for `events({ after })`; see `cursor-pruned`. */
-  earliestRetainedSequence: SequenceSchema,
-  /** §9.5: retained spool bytes for this command (cap 8 MiB). */
-  spoolBytes: ByteSizeSchema,
 });
 
 export type CommandInfo = z.infer<typeof CommandInfoSchema>;
 
 // --------------------------------------------------------------------------
-// CommandEvent (SPEC.md §6 key rules [rev-9])
+// Internal spool event shapes
 // --------------------------------------------------------------------------
 
 /**
@@ -253,13 +243,26 @@ export type CommandEvent = z.infer<typeof CommandEventSchema>;
 export const COMMAND_EVENT_KINDS = ["stdout", "stderr", "exit", "error"] as const;
 export type CommandEventKind = (typeof COMMAND_EVENT_KINDS)[number];
 
-/**
- * SPEC.md §6: `events(opts: { after: number })`. `after: 0` replays from the
- * first retained event; §9.5 fails with `cursor-pruned` when
- * `after + 1 < earliestRetainedSequence`.
- */
-export const CommandEventsOptionsSchema = z.strictObject({
-  after: SequenceCursorSchema,
-});
+// These types remain exported for the daemon's exact smol spool. They are
+// intentionally absent from the capability interfaces and client surface.
 
-export type CommandEventsOptions = z.infer<typeof CommandEventsOptionsSchema>;
+export const OutputRetentionSchema = z.enum(["complete", "truncated", "unknown"]);
+export type OutputRetention = z.infer<typeof OutputRetentionSchema>;
+
+export const CommandOutputSchema = z.strictObject({
+  stdout: z.string(),
+  stderr: z.string(),
+  retention: OutputRetentionSchema,
+});
+export type CommandOutput = z.infer<typeof CommandOutputSchema>;
+
+export const CommandOutputEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("stdout"), text: z.string() }),
+  z.strictObject({ kind: z.literal("stderr"), text: z.string() }),
+]);
+export type CommandOutputEvent = z.infer<typeof CommandOutputEventSchema>;
+
+export const ReadOutputRequestSchema = z.strictObject({
+  maxBytes: z.int().min(1).max(8 * MIB).optional(),
+});
+export type ReadOutputRequest = z.infer<typeof ReadOutputRequestSchema>;
