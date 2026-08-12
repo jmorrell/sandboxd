@@ -26,6 +26,10 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
+import { performance } from "node:perf_hooks";
+
+import { ROOT_CONTEXT, SpanStatusCode, trace } from "@opentelemetry/api";
+import type { Attributes, Span } from "@opentelemetry/api";
 
 import type {
   CancelCause,
@@ -59,6 +63,12 @@ import { mintRef } from "../refs/sturdy-refs.js";
 import { requireSandboxRow } from "../sandboxes/rows.js";
 import { assertAdmissible } from "../sandboxes/state-machine.js";
 import { SessionMutex } from "../sessions/mutex.js";
+import {
+  INSTRUMENTATION_NAME,
+  SANDBOXD_ATTRIBUTES,
+  SERVICE_VERSION,
+  linksToMainSpan,
+} from "../telemetry/index.js";
 import type { CommandRow } from "./rows.js";
 import { requireCommandRow, toCommandInfo } from "./rows.js";
 import { DEFAULT_CWD, buildKillArgv } from "./shim.js";
@@ -187,7 +197,10 @@ interface LiveCommand {
   cancelCause: CancelCause | null;
   killed: boolean;
   readonly deadlineAt: number;
+  readonly telemetrySpan: Span;
 }
+
+const commandTracer = trace.getTracer(INSTRUMENTATION_NAME, SERVICE_VERSION);
 
 // --------------------------------------------------------------------------
 // Service
@@ -271,6 +284,16 @@ export class CommandService implements CommandRuntime {
     let commandId = "";
     let machineName = "";
     let launched: LaunchOutcome | null = null;
+    let commandSpan: Span | undefined;
+    let commandSpanStartedAt = 0;
+
+    const finishCommandSpan = (attributes: Attributes, failed = false): void => {
+      if (commandSpan === undefined) return;
+      commandSpan.setAttributes(attributes);
+      if (failed) commandSpan.setStatus({ code: SpanStatusCode.ERROR });
+      commandSpan.end();
+      commandSpan = undefined;
+    };
 
     const outcome = await runOperation<JsonObject, StartedCommandRecord>(this.#env, {
       ownerId: request.ownerId,
@@ -287,6 +310,21 @@ export class CommandService implements CommandRuntime {
         this.#assertCommandBudget(ctx.db, request.sessionId, ctx.now);
 
         commandId = this.#newCommandId();
+        commandSpanStartedAt = performance.now();
+        commandSpan = commandTracer.startSpan("sandboxd.command", {
+          attributes: {
+            [SANDBOXD_ATTRIBUTES.main]: true,
+            [SANDBOXD_ATTRIBUTES.ownerId]: request.ownerId,
+            [SANDBOXD_ATTRIBUTES.sessionId]: request.sessionId,
+            [SANDBOXD_ATTRIBUTES.commandId]: commandId,
+            [SANDBOXD_ATTRIBUTES.operationId]: req.operationId,
+            "sandboxd.command.argv_count": req.argv.length,
+            "sandboxd.command.env_key_count": Object.keys(req.env ?? {}).length,
+            "sandboxd.command.cwd_category": cwd === DEFAULT_CWD ? "workspace-root" : "workspace-relative",
+            "sandboxd.command.timeout_seconds": timeoutSeconds,
+          },
+          links: linksToMainSpan(),
+        }, ROOT_CONTEXT);
         // §9.2: "The command journals as `accepted`, then launches".
         ctx.db
           .prepare(
@@ -362,6 +400,11 @@ export class CommandService implements CommandRuntime {
           reasonCode: "launch-failed",
           now: ctx.now,
         });
+        finishCommandSpan({
+          "sandboxd.command.state": "failed",
+          "sandboxd.command.reason_code": "launch-failed",
+          "sandboxd.command.launch_ms": performance.now() - commandSpanStartedAt,
+        }, true);
       },
       materialize: (record, ctx) =>
         // §8.2 [R2-12] + the step-3 descriptor rule: the replay ref carries the
@@ -386,13 +429,24 @@ export class CommandService implements CommandRuntime {
             info: toCommandInfo(row),
           };
         }),
+    }).catch((error) => {
+      finishCommandSpan({ "sandboxd.command.state": "operation-failed" }, true);
+      throw error;
     });
 
     // The stream is pumped only on the path that actually launched it: a
     // replay returns a fresh ref for a command that is already running (or
     // long finished), and must not start a second pump.
     if (!outcome.replayed && launched !== null) {
-      this.#startPump(launched);
+      if (commandSpan === undefined) {
+        throw new TypeError("command telemetry span missing after launch");
+      }
+      commandSpan?.setAttribute(
+        "sandboxd.command.launch_ms",
+        performance.now() - commandSpanStartedAt,
+      );
+      this.#startPump(launched, commandSpan);
+      commandSpan = undefined;
     }
     return outcome.value;
   }
@@ -508,7 +562,7 @@ export class CommandService implements CommandRuntime {
   }
 
   /** Start polling the detached job and arm the daemon-side deadline backup. */
-  #startPump(launch: LaunchOutcome): void {
+  #startPump(launch: LaunchOutcome, telemetrySpan: Span): void {
     let resolveTerminal!: () => void;
     const terminal = new Promise<void>((resolve) => {
       resolveTerminal = resolve;
@@ -529,6 +583,7 @@ export class CommandService implements CommandRuntime {
       cancelCause: null,
       killed: false,
       deadlineAt: launch.deadlineAt,
+      telemetrySpan,
     };
     this.#live.set(launch.commandId, live);
 
@@ -650,6 +705,7 @@ export class CommandService implements CommandRuntime {
         event: { kind: "error", reasonCode: mapped.reason },
         reasonCode: mapped.reason,
       });
+      this.#finishLiveSpan(live, mapped.state, undefined, mapped.reason);
       return;
     }
 
@@ -661,6 +717,12 @@ export class CommandService implements CommandRuntime {
         event: { kind: "exit", exitCode },
         exitCode,
       });
+      this.#finishLiveSpan(
+        live,
+        exitCode === 0 ? "succeeded" : "failed",
+        exitCode,
+        undefined,
+      );
       return;
     }
     const reason = state.terminal.reason === "output-limit" ? "stream-lost" : state.terminal.reason;
@@ -675,6 +737,46 @@ export class CommandService implements CommandRuntime {
       event: { kind: "error", reasonCode: mapped.reason },
       reasonCode: mapped.reason,
     });
+    this.#finishLiveSpan(live, mapped.state, undefined, mapped.reason);
+  }
+
+  #finishLiveSpan(
+    live: LiveCommand,
+    state: string,
+    exitCode: number | undefined,
+    reasonCode: string | undefined,
+  ): void {
+    const row = this.#journal.queryOne<{
+      started_at: number | null;
+      ended_at: number | null;
+      spool_bytes: number;
+    }>(
+      `SELECT started_at, ended_at, spool_bytes FROM commands WHERE command_id = ?`,
+      live.commandId,
+    );
+    const output = this.#journal.queryAll<{ kind: string; bytes: number }>(
+      `SELECT kind, coalesce(sum(length(data)), 0) AS bytes
+         FROM command_output
+        WHERE command_id = ? AND kind IN ('stdout', 'stderr')
+        GROUP BY kind`,
+      live.commandId,
+    );
+    const bytes = new Map(output.map(({ kind, bytes: count }) => [kind, count]));
+    const attributes: Attributes = {
+      "sandboxd.command.state": state,
+      "sandboxd.command.stdout_bytes": bytes.get("stdout") ?? 0,
+      "sandboxd.command.stderr_bytes": bytes.get("stderr") ?? 0,
+      "sandboxd.command.retained_bytes": row?.spool_bytes ?? 0,
+      "sandboxd.command.escalated": live.killed,
+    };
+    if (exitCode !== undefined) attributes["sandboxd.command.exit_code"] = exitCode;
+    if (reasonCode !== undefined) attributes["sandboxd.command.reason_code"] = reasonCode;
+    if (row?.started_at !== null && row?.started_at !== undefined && row.ended_at !== null) {
+      attributes["sandboxd.command.wall_ms"] = row.ended_at - row.started_at;
+    }
+    live.telemetrySpan.setAttributes(attributes);
+    if (state !== "succeeded") live.telemetrySpan.setStatus({ code: SpanStatusCode.ERROR });
+    live.telemetrySpan.end();
   }
 
   // ------------------------------------------------------------------------
@@ -882,6 +984,8 @@ export class CommandService implements CommandRuntime {
     for (const live of this.#live.values()) {
       if (live.timeoutTimer !== null) this.#clock.clearTimer(live.timeoutTimer);
       if (live.pollTimer !== null) clearTimeout(live.pollTimer);
+      live.telemetrySpan.setAttribute("sandboxd.command.state", "daemon-exit");
+      live.telemetrySpan.end();
     }
     this.#live.clear();
     this.#spool.close();
