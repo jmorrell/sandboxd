@@ -24,6 +24,7 @@ import {
   parseJobState,
   type JobRequest,
 } from "../src/commands/job-runner.js";
+import type { JsonObject } from "../src/json.js";
 
 const COMMAND_ID = `cmd_${"a".repeat(26)}`;
 const NONCE = "a".repeat(32);
@@ -47,7 +48,7 @@ function request(overrides: Partial<JobRequest> = {}): JobRequest {
   };
 }
 
-function runningState(extra: Record<string, unknown> = {}): Record<string, unknown> {
+function runningState(extra: JsonObject = {}): JsonObject {
   return {
     version: JOB_PROTOCOL_VERSION,
     commandId: COMMAND_ID,

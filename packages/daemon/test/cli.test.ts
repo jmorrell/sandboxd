@@ -67,7 +67,12 @@ describe("sbx (§5)", () => {
       "--ttl-seconds",
       "600",
     ]);
-    const info = (created.output as { info: Record<string, unknown> }).info;
+    const info = (created.output as {
+      info: {
+        exposedPorts: number[];
+        resources: { configured: { cpus: number; memoryMb: number; storageGb: number } };
+      };
+    }).info;
     expect(info["exposedPorts"]).toEqual([8787]);
     expect(info["resources"]).toMatchObject({
       configured: { cpus: 2, memoryMb: 3072, storageGb: 10 },

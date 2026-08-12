@@ -634,8 +634,6 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       OWNER,
       createRequest("op-create", { exposePorts: [{ guest: 8787 }] }),
     );
-    const machineName = machineNameOf(created.sessionId);
-
     // A row that reached `failed` while its machine survived.
     h.journal.run(`UPDATE sandboxes SET state = 'failed' WHERE session_id = ?`, created.sessionId);
 

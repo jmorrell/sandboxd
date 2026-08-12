@@ -1,12 +1,23 @@
 import { expect } from "vitest";
 import type { ZodType } from "zod";
 
-/** Table row: a labelled value that a schema must accept. */
-export type AcceptCase = [label: string, value: unknown];
-/** Table row: a labelled value that a schema must reject. */
-export type RejectCase = [label: string, value: unknown];
+/** JSON-like values used by schema fixtures, including deliberately invalid values. */
+export type TestValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly TestValue[]
+  | { readonly [key: string]: TestValue };
 
-export function expectAccepts(schema: ZodType, value: unknown): void {
+export type TestRecord = { readonly [key: string]: TestValue };
+
+/** Table row: a labelled value that a schema must accept. */
+export type AcceptCase = [label: string, value: TestValue];
+/** Table row: a labelled value that a schema must reject. */
+export type RejectCase = [label: string, value: TestValue];
+
+export function expectAccepts(schema: ZodType, value: TestValue): void {
   const result = schema.safeParse(value);
   if (!result.success) {
     expect.fail(
@@ -17,26 +28,25 @@ export function expectAccepts(schema: ZodType, value: unknown): void {
   }
 }
 
-export function expectRejects(schema: ZodType, value: unknown): void {
+export function expectRejects(schema: ZodType, value: TestValue): void {
   const result = schema.safeParse(value);
   expect(result.success, "expected reject, but the schema accepted the value").toBe(false);
 }
 
 /** Deep-clone a fixture and apply a patch, so tables never share mutable state. */
-export function withField<T extends Record<string, unknown>>(
+export function withField<T extends TestRecord>(
   base: T,
-  patch: Record<string, unknown>,
-): Record<string, unknown> {
+  patch: TestRecord,
+): TestRecord {
   return { ...base, ...patch };
 }
 
 /** Remove a key from a fixture (for "required field missing" rows). */
-export function without<T extends Record<string, unknown>>(
+export function without<T extends TestRecord>(
   base: T,
   key: string,
-): Record<string, unknown> {
-  const copy: Record<string, unknown> = { ...base };
-  delete copy[key];
+): TestRecord {
+  const { [key]: _removed, ...copy } = base;
   return copy;
 }
 

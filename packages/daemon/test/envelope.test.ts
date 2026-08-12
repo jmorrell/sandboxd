@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SandboxdException } from "../src/errors.js";
+import type { JsonValue } from "../src/json.js";
 import { InjectedCrashError, operationKey } from "../src/faults.js";
 import { hashParams } from "../src/journal/params-hash.js";
 import {
@@ -191,7 +192,13 @@ describe("idempotent replay (§8.2)", () => {
     expect(replay.replayed).toBe(true);
   });
 
-  const mismatches: ReadonlyArray<[label: string, patch: Record<string, unknown>]> = [
+  type MismatchPatch = Partial<{
+    params: JsonValue;
+    kind: "stop";
+    sessionId: string;
+    fencingGeneration: number;
+  }>;
+  const mismatches: ReadonlyArray<[label: string, patch: MismatchPatch]> = [
     ["different params", { params: { a: 2 } }],
     ["different kind", { kind: "stop" }],
     ["different session", { sessionId: SESSION_B }],

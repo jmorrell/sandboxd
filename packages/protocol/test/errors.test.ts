@@ -19,13 +19,15 @@ import {
   expectAccepts,
   expectRejects,
   NUL,
+  type TestRecord,
+  type TestValue,
   VALID_OPERATION_ID,
 } from "./helpers.js";
 
 describe("message templates (§6.1: 'message templates are fixed')", () => {
   it.each(ERROR_CODES)("%s has a non-empty fixed template", (code) => {
     const template = ERROR_MESSAGE_TEMPLATES[code];
-    expect(typeof template).toBe("string");
+    expect(template).toEqual(expect.any(String));
     expect(template.length).toBeGreaterThan(0);
   });
 
@@ -58,7 +60,7 @@ describe("message templates (§6.1: 'message templates are fixed')", () => {
 });
 
 describe("retryable defaults (§6.1, §8.2)", () => {
-  const EXPECTED: Record<ErrorCode, boolean> = {
+  const EXPECTED = {
     "invalid-argument": false,
     "invalid-reference": false,
     "operation-conflict": false,
@@ -134,7 +136,7 @@ describe("createSandboxdError", () => {
 });
 
 describe("SandboxdErrorSchema wire shape", () => {
-  const generic = (code: ErrorCode, extra: Record<string, unknown> = {}) => ({
+  const generic = (code: ErrorCode, extra: TestRecord = {}) => ({
     code,
     message: ERROR_MESSAGE_TEMPLATES[code],
     retryable: ERROR_RETRYABLE_DEFAULTS[code],
@@ -237,7 +239,7 @@ describe("wire encoding", () => {
     ];
     for (const error of errors) {
       const encoded = encodeWireError(error);
-      expect(typeof encoded).toBe("string");
+      expect(encoded).toEqual(expect.any(String));
       expect(decodeWireError(encoded)).toEqual(error);
     }
   });
@@ -247,7 +249,8 @@ describe("wire encoding", () => {
     expect(decodeWireError(new Error(encodeWireError(error)))).toEqual(error);
   });
 
-  const notWireErrors: ReadonlyArray<[label: string, value: unknown]> = [
+  type DecodeInput = TestValue | Error;
+  const notWireErrors: ReadonlyArray<[label: string, value: DecodeInput]> = [
     ["plain text", "something went wrong"],
     ["empty string", ""],
     ["valid JSON that is not an error", '{"hello":"world"}'],

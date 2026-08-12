@@ -41,7 +41,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     return h;
   }
 
-  function restore(ref: unknown, ownerId = OWNER) {
+  function restore(ref: string, ownerId = OWNER) {
     return restoreTarget(
       { journal: h.journal, service: h.service, now: h.clock.now() },
       ref,
@@ -51,7 +51,8 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
 
   async function codeOf(work: Promise<unknown> | (() => unknown)): Promise<string> {
     try {
-      await (typeof work === "function" ? work() : work);
+      if (work instanceof Promise) await work;
+      else await work();
     } catch (error) {
       if (error instanceof SandboxdException) return error.wire.code;
       throw error;

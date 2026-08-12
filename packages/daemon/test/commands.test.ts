@@ -419,7 +419,7 @@ describe("stop-order (§9.4)", () => {
     let settled = false;
     const outcome = stopping.then(
       () => "ok",
-      (error: unknown) => error,
+      (error) => error,
     );
     void outcome.then(() => {
       settled = true;

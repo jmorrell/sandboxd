@@ -40,7 +40,17 @@ function ctx() {
   return { journal: h.journal, service: h.service };
 }
 
-function restore(ref: unknown = sessionRef, ownerId = OWNER) {
+function captureWire(run: () => void): SandboxdException["wire"] | null {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof SandboxdException) return error.wire;
+    throw error;
+  }
+  return null;
+}
+
+function restore(ref: string = sessionRef, ownerId = OWNER) {
   return restoreTarget({ ...ctx(), now: h.clock.now() }, ref, ownerId);
 }
 
@@ -64,7 +74,8 @@ function insertCommand(commandId: string, owningSession: string): void {
 
 async function codeOf(work: Promise<unknown> | (() => unknown)): Promise<string> {
   try {
-    await (typeof work === "function" ? work() : work);
+    if (work instanceof Promise) await work;
+    else await work();
   } catch (error) {
     if (error instanceof SandboxdException) return error.wire.code;
     throw error;
@@ -145,7 +156,7 @@ describe("create issues a session ref (§8.2, §6)", () => {
         `SELECT result_json FROM operations WHERE owner_id = ? AND operation_id = 'op-create'`,
         OWNER,
       )?.result_json ?? "{}",
-    ) as Record<string, unknown>;
+    ) as { sessionId: string; refGeneration: number; refPolicy: string[] };
 
     expect(descriptor["sessionId"]).toBe(sessionId);
     expect(descriptor["refGeneration"]).toBe(1);
@@ -161,26 +172,8 @@ describe("create issues a session ref (§8.2, §6)", () => {
 
 describe("restore (§8.6, §6 [R1-1])", () => {
   it("rejects a wrong-owner ref with the same error as an unknown one", async () => {
-    const wrongOwner = JSON.stringify(
-      ((): unknown => {
-        try {
-          restore(sessionRef, "someone-else");
-        } catch (error) {
-          return (error as SandboxdException).wire;
-        }
-        return null;
-      })(),
-    );
-    const unknown = JSON.stringify(
-      ((): unknown => {
-        try {
-          restore(generateRefSecret());
-        } catch (error) {
-          return (error as SandboxdException).wire;
-        }
-        return null;
-      })(),
-    );
+    const wrongOwner = JSON.stringify(captureWire(() => restore(sessionRef, "someone-else")));
+    const unknown = JSON.stringify(captureWire(() => restore(generateRefSecret())));
     expect(wrongOwner).toBe(unknown);
     expect(wrongOwner).toContain("invalid-reference");
   });
@@ -251,14 +244,9 @@ describe("restore (§8.6, §6 [R1-1])", () => {
         now: h.clock.now(),
       }),
     );
-    expect(JSON.stringify(((): unknown => {
-      try {
-        restore(minted.ref);
-      } catch (error) {
-        return (error as SandboxdException).wire;
-      }
-      return null;
-    })())).toContain("invalid-reference");
+    expect(JSON.stringify(captureWire(() => restore(minted.ref)))).toContain(
+      "invalid-reference",
+    );
   });
 });
 

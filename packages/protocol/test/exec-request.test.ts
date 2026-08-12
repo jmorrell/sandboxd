@@ -22,6 +22,7 @@ import {
   expectRejects,
   NUL,
   twoByte,
+  type TestValue,
   VALID_OPERATION_ID,
   withField,
   without,
@@ -90,7 +91,7 @@ describe("ExecRequest: argv (§9.1)", () => {
 });
 
 describe("ExecRequest: env (§9.1 [R1-10])", () => {
-  const env = (value: Record<string, unknown>) => withField(BASE, { env: value });
+  const env = (value: TestValue) => withField(BASE, { env: value });
 
   it.each([
     ["a conventional name", { FOO: "bar" }],
@@ -102,7 +103,7 @@ describe("ExecRequest: env (§9.1 [R1-10])", () => {
     ["exactly 64 entries", Object.fromEntries(Array.from({ length: ENV_MAX_ENTRIES }, (_v, i) => [`VAR_${i}`, "x"]))],
     ["an empty env", {}],
   ])("accepts %s", (_label, value) => {
-    expectAccepts(ExecRequestSchema, env(value as Record<string, unknown>));
+    expectAccepts(ExecRequestSchema, env(value));
   });
 
   it.each([
@@ -121,7 +122,7 @@ describe("ExecRequest: env (§9.1 [R1-10])", () => {
     ["65 entries", Object.fromEntries(Array.from({ length: ENV_MAX_ENTRIES + 1 }, (_v, i) => [`VAR_${i}`, "x"]))],
     ["a non-string value", { FOO: 1 }],
   ])("rejects %s", (_label, value) => {
-    expectRejects(ExecRequestSchema, env(value as Record<string, unknown>));
+    expectRejects(ExecRequestSchema, env(value));
   });
 
   it.each([...ENV_NAME_DENYLIST])("rejects the denylisted name %s", (name) => {
@@ -153,7 +154,7 @@ describe("ExecRequest: env (§9.1 [R1-10])", () => {
 });
 
 describe("ExecRequest: cwd (§9.1)", () => {
-  const cwd = (value: unknown) => withField(BASE, { cwd: value });
+  const cwd = (value: TestValue) => withField(BASE, { cwd: value });
 
   it.each([
     ["the workspace root", "/workspace"],

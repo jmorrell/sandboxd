@@ -232,7 +232,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       stage = "authentication";
       const rejected = connect({ socketPath: join(stateRoot, "rpc.sock") });
       await expect(rejected.authenticate("x".repeat(43))).rejects.toSatisfy(
-        (error: unknown) => asSandboxdError(error)?.code === "invalid-reference",
+        (error) => asSandboxdError(error)?.code === "invalid-reference",
       );
       rejected.close();
 
@@ -269,10 +269,10 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       expect(replay.info.sessionId).toBe(created.info.sessionId);
       expect(replay.sessionRef).not.toBe(created.sessionRef);
       await expect(control.create({ operationId: "accept-create" })).rejects.toSatisfy(
-        (error: unknown) => asSandboxdError(error)?.code === "operation-conflict",
+        (error) => asSandboxdError(error)?.code === "operation-conflict",
       );
       await expect(control.create({ operationId: "accept-over-capacity" })).rejects.toSatisfy(
-        (error: unknown) => asSandboxdError(error)?.code === "limit-exceeded",
+        (error) => asSandboxdError(error)?.code === "limit-exceeded",
       );
 
       stage = "isolated-command";
@@ -366,7 +366,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       if (stale.kind !== "session") throw new Error("session ref restored as command");
       expect((await stale.session.inspect()).state).toBe("ready");
       await expect(stale.session.stop("accept-stale-stop")).rejects.toSatisfy(
-        (error: unknown) => asSandboxdError(error)?.code === "fenced",
+        (error) => asSandboxdError(error)?.code === "fenced",
       );
 
       stage = "recovery-expiry";
@@ -432,7 +432,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
           if (failedCommand !== undefined) {
             failedState = await handle.readFile(jobStatePath(failedCommand.command_id)).then(
               (bytes) => new TextDecoder().decode(bytes),
-              (readError: unknown) => readError instanceof Error ? readError.message : String(readError),
+              (readError) => readError instanceof Error ? readError.message : String(readError),
             );
             failedRelaunch = await handle.exec(buildSmolJobLaunchArgv(failedCommand.command_id), {
               timeoutSeconds: 12,
@@ -442,7 +442,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
                 stdout: new TextDecoder().decode(result.stdout),
                 stderr: new TextDecoder().decode(result.stderr),
               }),
-              (launchError: unknown) => launchError instanceof Error ? launchError.message : String(launchError),
+              (launchError) => launchError instanceof Error ? launchError.message : String(launchError),
             );
           }
           const probed = await handle.exec([

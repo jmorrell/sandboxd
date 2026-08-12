@@ -15,7 +15,7 @@ import {
   CommandSpool,
 } from "../src/commands/spool.js";
 import type { Harness } from "./helpers.js";
-import { OWNER, createHarness, insertSandbox, tick } from "./helpers.js";
+import { createHarness, insertSandbox, tick } from "./helpers.js";
 
 const SESSION = "sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMMAND = "cmd_aaaaaaaaaaaaaaaaaaaaaaaaaa";

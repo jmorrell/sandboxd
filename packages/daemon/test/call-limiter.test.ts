@@ -163,7 +163,7 @@ describe("in-flight limit over the wire (§6.2)", () => {
     const results = Array.from({ length: count }, (_, index) =>
       created.session.stop(`op-stop-${index}`).then(
         () => "resolved" as const,
-        (error: unknown) => asSandboxdError(error)?.code ?? "unknown",
+        (error) => asSandboxdError(error)?.code ?? "unknown",
       ),
     );
     return { connection, control, created, results };

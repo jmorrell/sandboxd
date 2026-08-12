@@ -106,7 +106,7 @@ export function insertSandbox(journal: Journal, init: SandboxRowInit): void {
 
 export const OWNER = "owner-dev";
 
-export interface OperationRowShape {
+export interface OperationRow {
   owner_id: string;
   operation_id: string;
   kind: string;
@@ -123,8 +123,8 @@ export function readOperation(
   journal: Journal,
   ownerId: string,
   operationId: string,
-): OperationRowShape | undefined {
-  return journal.queryOne<OperationRowShape>(
+): OperationRow | undefined {
+  return journal.queryOne<OperationRow>(
     `SELECT * FROM operations WHERE owner_id = ? AND operation_id = ?`,
     ownerId,
     operationId,
@@ -135,21 +135,21 @@ export function readOperationFrom(
   db: DatabaseSync,
   ownerId: string,
   operationId: string,
-): OperationRowShape | undefined {
+): OperationRow | undefined {
   return db
     .prepare(`SELECT * FROM operations WHERE owner_id = ? AND operation_id = ?`)
-    .get(ownerId, operationId) as OperationRowShape | undefined;
+    .get(ownerId, operationId) as OperationRow | undefined;
 }
 
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;
-  reject(error: unknown): void;
+  reject(error: Error): void;
 }
 
 export function deferred<T = void>(): Deferred<T> {
   let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
+  let reject!: (error: Error) => void;
   const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;

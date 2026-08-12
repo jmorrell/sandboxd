@@ -89,7 +89,9 @@ describe("authenticate (§12, §6.2)", () => {
   it("exposes no ambient method other than authenticate (§6)", async () => {
     h = await createRpcHarness();
     const connection = h.open();
-    const bootstrap = connection.bootstrap as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const bootstrap = connection.bootstrap as typeof connection.bootstrap & {
+      create(request: { operationId?: string }): Promise<unknown>;
+    };
     // `create` is not on the bootstrap: it needs a live capability.
     expect(await codeOf(bootstrap["create"]!({}))).toBe("backend-failure");
   });
@@ -215,12 +217,14 @@ describe("session lifecycle over the wire (§6)", () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
-    const session = created.session as unknown as Record<string, () => Promise<unknown>>;
+    const session = created.session as typeof created.session & {
+      preview(): Promise<unknown>;
+    };
 
     // §6.4 reports preview as unsupported; calling it is an opaque backend
     // failure, never a silently weaker approximation (§3.1 [TL-1]).
     for (const method of ["preview"]) {
-      expect(await codeOf(session[method]!()), method).toBe("backend-failure");
+      expect(await codeOf(session.preview()), method).toBe("backend-failure");
     }
     // `startCommand` is served now (step 5a), so it validates its argument instead.
     expect(await codeOf(session["startCommand"]!())).toBe("invalid-argument");
@@ -314,9 +318,10 @@ describe("restore after disconnect (§8.6, §16 step 8)", () => {
     const created = await ctl.create(createRequest("op-create"));
 
     const wires: string[] = [];
-    for (const ref of ["", "not-a-ref", `sr_${"A".repeat(43)}`, 42 as unknown as string]) {
+    const invalidRefs: Array<string | number> = ["", "not-a-ref", `sr_${"A".repeat(43)}`, 42];
+    for (const ref of invalidRefs) {
       try {
-        await ctl.restore(ref);
+        await ctl.restore(ref as string);
       } catch (error) {
         wires.push(JSON.stringify(asSandboxdError(error)));
       }
@@ -415,7 +420,11 @@ describe("error sanitization (§6.1)", () => {
       thrown = error;
     }
     const error = thrown as Error;
-    const payload = JSON.parse(error.message) as Record<string, unknown>;
+    const payload = JSON.parse(error.message) as {
+      code: string;
+      message: string;
+      retryable: boolean;
+    };
     expect(payload).toEqual({
       code: "backend-failure",
       message: "The backend failed to complete the request.",
@@ -428,7 +437,9 @@ describe("error sanitization (§6.1)", () => {
   it("turns an unknown method into an opaque backend-failure, not a crash", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
-    const anything = ctl as unknown as Record<string, () => Promise<unknown>>;
+    const anything = ctl as typeof ctl & {
+      definitelyNotAMethod(): Promise<unknown>;
+    };
 
     let thrown: unknown;
     try {

@@ -56,9 +56,7 @@ async function build(
   const config = createDaemonConfig({
     stateRoot,
     hostTotalMb: options.hostTotalMb ?? 16_384,
-    ...(options.ttlSecondsDefault === undefined
-      ? {}
-      : { ttlSecondsDefault: options.ttlSecondsDefault }),
+    ttlSecondsDefault: options.ttlSecondsDefault,
   });
 
   const daemon = createDaemon({
@@ -66,7 +64,7 @@ async function build(
     clock,
     faults,
     backendKind: "fake",
-    ...(options.listen === undefined ? {} : { listen: options.listen }),
+    listen: options.listen,
   });
   await daemon.start();
 
@@ -128,10 +126,7 @@ export async function createRpcHarness(
 
 /** A minimal valid `CreateSandboxRequest` for CLI/RPC tests. */
 export function createRequest(operationId: string, preview = false) {
-  return {
-    operationId,
-    ...(preview ? { exposePorts: [{ guest: 8787 as const }] } : {}),
-  };
+  return preview ? { operationId, exposePorts: [{ guest: 8787 as const }] } : { operationId };
 }
 
 /** Wait until `check` is true or the budget elapses (real time, not TestClock). */

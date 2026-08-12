@@ -85,10 +85,12 @@ describe("BackendCapabilities (§6.4)", () => {
     ["process", "exec"],
     ["ingress", "http"],
   ])("rejects a missing %s.%s claim (§6.4: absences are not claims)", (group, key) => {
-    const section = {
-      ...((BASE as unknown as Record<string, Record<string, unknown>>)[group] ?? {}),
-    };
-    delete section[key];
+    const section =
+      group === "lifecycle"
+        ? without(BASE.lifecycle, key)
+        : group === "process"
+          ? without(BASE.process, key)
+          : without(BASE.ingress, key);
     expectRejects(BackendCapabilitiesSchema, withField(BASE, { [group]: section }));
   });
 

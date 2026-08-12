@@ -183,7 +183,7 @@ describe("safe destruction checkpoint", () => {
       operationId: "op-destroy",
       fencingGeneration: 1,
     });
-    expect(typeof result.finalCheckpoint).toBe("string");
+    expect(result.finalCheckpoint).toEqual(expect.any(String));
     expect(existsSync(checkpointFilePath(
       rpc.stateRoot, created.sessionId, result.finalCheckpoint as string,
     ))).toBe(true);

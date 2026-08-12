@@ -50,7 +50,7 @@ function mintSession(overrides: Partial<Parameters<typeof mintRef>[1]> = {}) {
   );
 }
 
-function resolve(ref: unknown, ownerId = OWNER, now = NOW) {
+function resolve(ref: string | number, ownerId = OWNER, now = NOW) {
   return resolveRef(h.journal.db, ref, ownerId, now);
 }
 
@@ -74,7 +74,7 @@ describe("mint (§8.6)", () => {
     expect(minted.ref.startsWith("sr_")).toBe(true);
     expect(minted.refHash).toBe(refHash(minted.ref));
 
-    const row = h.journal.queryOne<Record<string, unknown>>(
+    const row = h.journal.queryOne<{ readonly [key: string]: string | number | null }>(
       `SELECT * FROM sturdy_refs WHERE ref_hash = ?`,
       minted.refHash,
     );

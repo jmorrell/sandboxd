@@ -8,8 +8,31 @@ import { describe, expect, it } from "vitest";
 import { SandboxdException } from "../src/errors.js";
 import { BYTES_TAG, canonicalJson, envNames, hashParams } from "../src/journal/params-hash.js";
 
+type CanonicalTestValue =
+  | null
+  | boolean
+  | number
+  | string
+  | undefined
+  | bigint
+  | symbol
+  | Uint8Array
+  | ArrayBuffer
+  | Date
+  | Map<string, string>
+  | Set<string>
+  | (() => number)
+  | object;
+
+interface CyclicFixture {
+  a: number;
+  self?: CyclicFixture;
+}
+
 describe("canonicalJson", () => {
-  const equivalentPairs: ReadonlyArray<[label: string, a: unknown, b: unknown]> = [
+  const equivalentPairs: ReadonlyArray<
+    [label: string, a: CanonicalTestValue, b: CanonicalTestValue]
+  > = [
     ["key order is irrelevant", { a: 1, b: 2 }, { b: 2, a: 1 }],
     [
       "nested key order is irrelevant",
@@ -26,7 +49,9 @@ describe("canonicalJson", () => {
     expect(hashParams(a)).toBe(hashParams(b));
   });
 
-  const distinctPairs: ReadonlyArray<[label: string, a: unknown, b: unknown]> = [
+  const distinctPairs: ReadonlyArray<
+    [label: string, a: CanonicalTestValue, b: CanonicalTestValue]
+  > = [
     ["array order matters", [1, 2], [2, 1]],
     ["numbers are not strings", { a: 1 }, { a: "1" }],
     ["null is not absent", { a: null }, {}],
@@ -39,7 +64,7 @@ describe("canonicalJson", () => {
     expect(hashParams(a)).not.toBe(hashParams(b));
   });
 
-  const rejected: ReadonlyArray<[label: string, value: unknown]> = [
+  const rejected: ReadonlyArray<[label: string, value: CanonicalTestValue]> = [
     ["undefined", undefined],
     ["NaN", { a: Number.NaN }],
     ["Infinity", { a: Number.POSITIVE_INFINITY }],
@@ -51,7 +76,7 @@ describe("canonicalJson", () => {
     ["Set", { a: new Set() }],
     ["class instance", { a: new (class Thing {})() }],
     ["undefined array element", [1, undefined, 2]],
-    ["sparse array hole", [1, , 2]],
+    ["sparse array hole", [1, undefined, 2]],
     ["Int32Array", { a: new Int32Array(2) }],
     ["ArrayBuffer", { a: new ArrayBuffer(2) }],
     ["reserved bytes tag", { [BYTES_TAG]: "AQID" }],
@@ -65,12 +90,13 @@ describe("canonicalJson", () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(SandboxdException);
-    expect((thrown as SandboxdException).wire.code).toBe("invalid-argument");
+    if (!(thrown instanceof SandboxdException)) throw new Error("expected SandboxdException");
+    expect(thrown.wire.code).toBe("invalid-argument");
   });
 
   it("rejects a cycle", () => {
-    const cyclic: Record<string, unknown> = { a: 1 };
-    cyclic["self"] = cyclic;
+    const cyclic: CyclicFixture = { a: 1 };
+    cyclic.self = cyclic;
     expect(() => canonicalJson(cyclic)).toThrow(SandboxdException);
   });
 

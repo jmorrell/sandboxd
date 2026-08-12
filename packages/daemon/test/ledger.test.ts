@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SandboxdException } from "../src/errors.js";
+import type { JsonValue } from "../src/json.js";
 import { hashParams } from "../src/journal/params-hash.js";
 import {
   DAY_MS,
@@ -31,7 +32,7 @@ afterEach(() => {
   h.dispose();
 });
 
-interface LedgerRowShape {
+interface LedgerRow {
   owner_id: string;
   operation_id: string;
   kind: string;
@@ -41,15 +42,15 @@ interface LedgerRowShape {
   created_at: number;
 }
 
-function ledgerRow(operationId: string): LedgerRowShape | undefined {
-  return h.journal.queryOne<LedgerRowShape>(
+function ledgerRow(operationId: string): LedgerRow | undefined {
+  return h.journal.queryOne<LedgerRow>(
     `SELECT * FROM operation_ledger WHERE owner_id = ? AND operation_id = ?`,
     OWNER,
     operationId,
   );
 }
 
-function specFor(operationId: string, params: unknown = { a: 1 }) {
+function specFor(operationId: string, params: JsonValue = { a: 1 }) {
   return {
     ownerId: OWNER,
     operationId,

@@ -90,9 +90,7 @@ export async function createCommandHarness(
   const config = createDaemonConfig({
     stateRoot,
     hostTotalMb: 16_384,
-    ...(options.stopSettleTimeoutMs === undefined
-      ? {}
-      : { stopSettleTimeoutMs: options.stopSettleTimeoutMs }),
+    stopSettleTimeoutMs: options.stopSettleTimeoutMs,
   });
 
   const sandboxes = new SandboxService({
@@ -110,17 +108,15 @@ export async function createCommandHarness(
   const spool = new CommandSpool({
     journal,
     clock,
-    ...(options.commandCapBytes === undefined ? {} : { commandCapBytes: options.commandCapBytes }),
-    ...(options.sessionCapBytes === undefined ? {} : { sessionCapBytes: options.sessionCapBytes }),
+    commandCapBytes: options.commandCapBytes,
+    sessionCapBytes: options.sessionCapBytes,
     // §9.5 flushes "<= 50 ms or 64 KiB". The 50 ms half runs on the injected
     // Clock, which a test drives deliberately; defaulting the byte threshold
     // to 1 makes every chunk commit immediately so a test that is exercising
     // §9.2/§9.4 never has to advance the clock just to see output. The timer
     // path has its own tests in `spool.test.ts`.
     flushBytes: options.flushBytes ?? 1,
-    ...(options.flushIntervalMs === undefined
-      ? {}
-      : { flushIntervalMs: options.flushIntervalMs }),
+    flushIntervalMs: options.flushIntervalMs,
   });
 
   const commandIds = new SequentialIdSource();

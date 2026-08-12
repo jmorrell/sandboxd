@@ -112,20 +112,12 @@ function build(
   const config = createDaemonConfig({
     stateRoot,
     hostTotalMb: options.hostTotalMb ?? 16_384,
-    ...(options.maxSandboxes === undefined ? {} : { maxSandboxes: options.maxSandboxes }),
-    ...(options.retentionDays === undefined ? {} : { retentionDays: options.retentionDays }),
-    ...(options.ledgerRetentionDays === undefined
-      ? {}
-      : { ledgerRetentionDays: options.ledgerRetentionDays }),
-    ...(options.ttlSecondsDefault === undefined
-      ? {}
-      : { ttlSecondsDefault: options.ttlSecondsDefault }),
-    ...(options.deleteMachineTimeoutMs === undefined
-      ? {}
-      : { deleteMachineTimeoutMs: options.deleteMachineTimeoutMs }),
-    ...(options.resourceAllocation === undefined
-      ? {}
-      : { resourceAllocation: options.resourceAllocation }),
+    maxSandboxes: options.maxSandboxes,
+    retentionDays: options.retentionDays,
+    ledgerRetentionDays: options.ledgerRetentionDays,
+    ttlSecondsDefault: options.ttlSecondsDefault,
+    deleteMachineTimeoutMs: options.deleteMachineTimeoutMs,
+    resourceAllocation: options.resourceAllocation,
   });
 
   const service = new SandboxService({
