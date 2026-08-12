@@ -18,7 +18,7 @@ import type { CreateSandboxRequest } from "@sandboxd/protocol";
 import { FakeBackend, FakeHost } from "../src/backend/fake.js";
 import type { SandboxBackend } from "../src/backend/types.js";
 import { TestClock } from "../src/clock.js";
-import type { DaemonConfig } from "../src/config.js";
+import type { DaemonConfig, DaemonConfigInit } from "../src/config.js";
 import { createDaemonConfig } from "../src/config.js";
 import { TestFaultInjector } from "../src/faults.js";
 import { Journal } from "../src/journal/db.js";
@@ -109,16 +109,29 @@ function build(
   const created = fixture.create(persistedRootIn);
   const journal = Journal.open({ stateRoot });
   const mutex = new SessionMutex();
-  const config = createDaemonConfig({
+  let configInit: DaemonConfigInit = {
     stateRoot,
     hostTotalMb: options.hostTotalMb ?? 16_384,
-    maxSandboxes: options.maxSandboxes,
-    retentionDays: options.retentionDays,
-    ledgerRetentionDays: options.ledgerRetentionDays,
-    ttlSecondsDefault: options.ttlSecondsDefault,
-    deleteMachineTimeoutMs: options.deleteMachineTimeoutMs,
-    resourceAllocation: options.resourceAllocation,
-  });
+  };
+  if (options.maxSandboxes !== undefined) {
+    configInit = { ...configInit, maxSandboxes: options.maxSandboxes };
+  }
+  if (options.retentionDays !== undefined) {
+    configInit = { ...configInit, retentionDays: options.retentionDays };
+  }
+  if (options.ledgerRetentionDays !== undefined) {
+    configInit = { ...configInit, ledgerRetentionDays: options.ledgerRetentionDays };
+  }
+  if (options.ttlSecondsDefault !== undefined) {
+    configInit = { ...configInit, ttlSecondsDefault: options.ttlSecondsDefault };
+  }
+  if (options.deleteMachineTimeoutMs !== undefined) {
+    configInit = { ...configInit, deleteMachineTimeoutMs: options.deleteMachineTimeoutMs };
+  }
+  if (options.resourceAllocation !== undefined) {
+    configInit = { ...configInit, resourceAllocation: options.resourceAllocation };
+  }
+  const config = createDaemonConfig(configInit);
 
   const service = new SandboxService({
     journal,

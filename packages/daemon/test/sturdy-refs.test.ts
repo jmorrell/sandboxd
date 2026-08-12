@@ -51,7 +51,7 @@ function mintSession(overrides: Partial<Parameters<typeof mintRef>[1]> = {}) {
 }
 
 function resolve(ref: string | number, ownerId = OWNER, now = NOW) {
-  return resolveRef(h.journal.db, ref, ownerId, now);
+  return resolveRef(h.journal.db, String(ref), ownerId, now);
 }
 
 function wireOf(work: () => unknown): unknown {

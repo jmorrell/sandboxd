@@ -7,6 +7,8 @@ export type TestValue =
   | boolean
   | number
   | string
+  | Uint8Array<ArrayBufferLike>
+  | ArrayBuffer
   | readonly TestValue[]
   | { readonly [key: string]: TestValue };
 

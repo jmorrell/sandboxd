@@ -227,7 +227,9 @@ describe("session lifecycle over the wire (§6)", () => {
       expect(await codeOf(session.preview()), method).toBe("backend-failure");
     }
     // `startCommand` is served now (step 5a), so it validates its argument instead.
-    expect(await codeOf(session["startCommand"]!())).toBe("invalid-argument");
+    expect(await codeOf(session.startCommand({ operationId: "op-bad", argv: ["\0"] }))).toBe(
+      "invalid-argument",
+    );
     // And the sandbox is untouched by the attempts.
     expect((await created.session.inspect()).state).toBe("ready");
   });

@@ -16,7 +16,7 @@ import type { SandboxdConnection } from "@sandboxd/client";
 import { connect } from "@sandboxd/client";
 
 import { TestClock } from "../src/clock.js";
-import type { DaemonConfig } from "../src/config.js";
+import type { DaemonConfig, DaemonConfigInit } from "../src/config.js";
 import { createDaemonConfig } from "../src/config.js";
 import { TestFaultInjector } from "../src/faults.js";
 import type { Daemon } from "../src/main.js";
@@ -53,19 +53,25 @@ async function build(
   clock: TestClock,
   faults: TestFaultInjector,
 ): Promise<RpcHarness> {
-  const config = createDaemonConfig({
+  let configInit: DaemonConfigInit = {
     stateRoot,
     hostTotalMb: options.hostTotalMb ?? 16_384,
-    ttlSecondsDefault: options.ttlSecondsDefault,
-  });
+  };
+  if (options.ttlSecondsDefault !== undefined) {
+    configInit = { ...configInit, ttlSecondsDefault: options.ttlSecondsDefault };
+  }
+  const config = createDaemonConfig(configInit);
 
-  const daemon = createDaemon({
+  let daemonOptions: Parameters<typeof createDaemon>[0] = {
     config,
     clock,
     faults,
     backendKind: "fake",
-    listen: options.listen,
-  });
+  };
+  if (options.listen !== undefined) {
+    daemonOptions = { ...daemonOptions, listen: options.listen };
+  }
+  const daemon = createDaemon(daemonOptions);
   await daemon.start();
 
   const socketPath = join(stateRoot, RPC_SOCKET_FILENAME);

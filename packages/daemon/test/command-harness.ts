@@ -16,7 +16,7 @@ import type { CommandInfo, ExecRequest } from "@sandboxd/protocol";
 
 import { FakeBackend, FakeHost } from "../src/backend/fake.js";
 import { TestClock } from "../src/clock.js";
-import type { DaemonConfig } from "../src/config.js";
+import type { DaemonConfig, DaemonConfigInit } from "../src/config.js";
 import { createDaemonConfig } from "../src/config.js";
 import type { StartedCommandRecord } from "../src/commands/service.js";
 import { CommandService } from "../src/commands/service.js";
@@ -87,11 +87,14 @@ export async function createCommandHarness(
   const clock = new TestClock();
   const faults = new TestFaultInjector();
   const mutex = new SessionMutex();
-  const config = createDaemonConfig({
+  let configInit: DaemonConfigInit = {
     stateRoot,
     hostTotalMb: 16_384,
-    stopSettleTimeoutMs: options.stopSettleTimeoutMs,
-  });
+  };
+  if (options.stopSettleTimeoutMs !== undefined) {
+    configInit = { ...configInit, stopSettleTimeoutMs: options.stopSettleTimeoutMs };
+  }
+  const config = createDaemonConfig(configInit);
 
   const sandboxes = new SandboxService({
     journal,
@@ -105,19 +108,26 @@ export async function createCommandHarness(
     hostMemAvailableMb: () => 1_000_000,
   });
 
-  const spool = new CommandSpool({
+  let spoolOptions: ConstructorParameters<typeof CommandSpool>[0] = {
     journal,
     clock,
-    commandCapBytes: options.commandCapBytes,
-    sessionCapBytes: options.sessionCapBytes,
     // §9.5 flushes "<= 50 ms or 64 KiB". The 50 ms half runs on the injected
     // Clock, which a test drives deliberately; defaulting the byte threshold
     // to 1 makes every chunk commit immediately so a test that is exercising
     // §9.2/§9.4 never has to advance the clock just to see output. The timer
     // path has its own tests in `spool.test.ts`.
     flushBytes: options.flushBytes ?? 1,
-    flushIntervalMs: options.flushIntervalMs,
-  });
+  };
+  if (options.commandCapBytes !== undefined) {
+    spoolOptions = { ...spoolOptions, commandCapBytes: options.commandCapBytes };
+  }
+  if (options.sessionCapBytes !== undefined) {
+    spoolOptions = { ...spoolOptions, sessionCapBytes: options.sessionCapBytes };
+  }
+  if (options.flushIntervalMs !== undefined) {
+    spoolOptions = { ...spoolOptions, flushIntervalMs: options.flushIntervalMs };
+  }
+  const spool = new CommandSpool(spoolOptions);
 
   const commandIds = new SequentialIdSource();
   const commands = new CommandService({
