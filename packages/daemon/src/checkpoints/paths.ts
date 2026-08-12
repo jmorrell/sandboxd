@@ -10,8 +10,8 @@
  * `committed`; `staging` rows with missing, partial, or mismatched files are
  * `failed` and their `.tmp` files deleted".
  *
- * The convention lives in its own module so recovery (step 2b) and the
- * checkpoint writer (step 6) cannot disagree about it.
+ * The convention lives in its own module so recovery and the checkpoint
+ * writer cannot disagree about it.
  */
 
 import { join } from "node:path";

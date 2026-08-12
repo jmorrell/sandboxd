@@ -146,6 +146,41 @@ describe("workspace archive validation", () => {
     expectReason(() => validateWorkspaceArchive(tar([{ path }])), reason);
   });
 
+  it.each([".sandboxd", ".sandboxd/", ".sandboxd/jobs/state.json"])(
+    "rejects the daemon-owned top-level path %s",
+    (path) => {
+      expectReason(() => validateWorkspaceArchive(tar([{ path }])), "reserved-path");
+    },
+  );
+
+  it("rejects ambiguous and conflicting archive trees", () => {
+    expectReason(
+      () => validateWorkspaceArchive(tar([{ path: "same" }, { path: "same" }])),
+      "duplicate-path",
+    );
+    expectReason(
+      () => validateWorkspaceArchive(tar([{ path: "parent" }, { path: "parent/child" }])),
+      "path-conflict",
+    );
+    expectReason(
+      () => validateWorkspaceArchive(tar([{ path: "parent/child" }, { path: "parent" }])),
+      "path-conflict",
+    );
+  });
+
+  it("normalizes the conventional leading ./ without bypassing reservation", () => {
+    expect(validateWorkspaceArchive(tar([{ path: "./", type: "5" }, { path: "./safe" }])).entries)
+      .toEqual([{ path: "./safe", kind: "file", sizeBytes: 0 }]);
+    expectReason(
+      () => validateWorkspaceArchive(tar([{ path: "./.sandboxd/jobs/state.json" }])),
+      "reserved-path",
+    );
+  });
+
+  it.each(["safe/./file"])("rejects non-canonical path %s", (path) => {
+    expectReason(() => validateWorkspaceArchive(tar([{ path }])), "malformed-archive");
+  });
+
   it("rejects NUL-smuggled names", () => {
     const archive = tar([{ path: "safe" }]);
     archive.set(new TextEncoder().encode("secret-name"), 5);

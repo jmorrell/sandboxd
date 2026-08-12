@@ -17,7 +17,7 @@
  * ## Typed surface
  *
  * The interfaces below mirror *what the daemon actually serves today*, not the
- * full §6 surface: workspace transfer and `preview` land with steps 6–7. Typing them now would let
+ * full §6 surface: `preview` lands with the preview slice. Typing it now would let
  * a caller compile against a method that is guaranteed to fail at runtime,
  * which is the "approximated with weaker semantics" failure §3.1 [TL-1] warns
  * about. `capabilities()` is how a caller discovers the difference (§6.4).
@@ -29,13 +29,18 @@ import { WebSocket as NodeWebSocket } from "ws";
 
 import type {
   BackendCapabilities,
+  ArchiveStream,
   CommandEvent,
   CommandInfo,
   CreateSandboxRequest,
   DestroyResult,
   DestroySandboxRequest,
   ExecRequest,
+  PutWorkspaceRequest,
+  PreviewInfo,
   SandboxInfo,
+  WorkspaceRevision,
+  WorkspaceCheckpoint,
   SandboxdError,
 } from "@sandboxd/protocol";
 import {
@@ -75,6 +80,11 @@ export interface ClientSession {
   start(operationId: string): Promise<SandboxInfo>;
   destroy(request: DestroySandboxRequest): Promise<DestroyResult>;
   command(commandId: string): Promise<ClientCommand>;
+  putWorkspace(request: PutWorkspaceRequest, archive: ArchiveStream): Promise<WorkspaceRevision>;
+  getWorkspace(): Promise<ArchiveStream>;
+  checkpointWorkspace(operationId: string): Promise<WorkspaceCheckpoint>;
+  restoreWorkspaceCheckpoint(operationId: string, checkpointId: string): Promise<WorkspaceRevision>;
+  preview(): Promise<PreviewInfo>;
 }
 
 export interface ClientCreatedSandbox {

@@ -17,7 +17,7 @@ import type {
 const LOCAL = Object.freeze({ target: "local" as const });
 
 /**
- * Thin adapter over the public smolmachines 1.7.4 API.
+ * Thin adapter over the public smolmachines 1.7.7 API.
  *
  * The SDK cannot open a stopped machine without starting it. After a daemon
  * restart, a probe or lifecycle call may therefore briefly start a persistent
@@ -26,7 +26,7 @@ const LOCAL = Object.freeze({ target: "local" as const });
  */
 export class SmolLocalBackend implements SandboxBackend {
   readonly id = "smol-local" as const;
-  readonly version = "1.7.4";
+  readonly version = "1.7.7";
 
   readonly #machines = new Map<string, Machine>();
   readonly #specs = new Map<string, MachineSpec>();
@@ -47,6 +47,17 @@ export class SmolLocalBackend implements SandboxBackend {
       },
       LOCAL,
     );
+    // Image-backed persistent exec runs inside `spec.image` in 1.7.7, but
+    // create records the image reference without pulling it. Pull before the
+    // handle becomes visible so the first exec cannot fail with `image not
+    // found`, and compensate here so direct backend callers cannot leak the
+    // newly-created record on a pull failure.
+    try {
+      await machine.pullImage(spec.image);
+    } catch (error) {
+      await machine.delete().catch(() => undefined);
+      throw error;
+    }
     this.#machines.set(spec.machineName, machine);
     this.#specs.set(spec.machineName, spec);
     return new SmolMachineHandle(this, spec.machineName);
@@ -74,7 +85,7 @@ export class SmolLocalBackend implements SandboxBackend {
     const cached = this.#machines.get(machineName);
     if (cached !== undefined) return normalizeState(await cached.state());
 
-    // Public 1.7.4 has no non-starting open/probe. Connecting is the only
+    // Public 1.7.7 has no non-starting open/probe. Connecting is the only
     // supported way to distinguish a stopped record from a missing one.
     const connected = await this.connectMachine(machineName);
     return connected === null ? "missing" : "running";
@@ -295,5 +306,5 @@ function isNotFound(error: unknown): boolean {
 }
 
 function inspectionUnsupported(): Error {
-  return new Error("smolmachines 1.7.4 does not expose complete machine enumeration");
+  return new Error("smolmachines 1.7.7 does not expose complete machine enumeration");
 }

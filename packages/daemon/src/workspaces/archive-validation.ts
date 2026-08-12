@@ -77,6 +77,9 @@ export type ArchiveValidationReason =
   | "path-depth"
   | "absolute-path"
   | "parent-traversal"
+  | "reserved-path"
+  | "duplicate-path"
+  | "path-conflict"
   | "nul-byte"
   | "unsafe-entry-type"
   | "malformed-archive"
@@ -179,7 +182,7 @@ function checksum(header: Uint8Array): void {
   if (declared !== actual) fail("malformed-archive");
 }
 
-function validatePath(path: string, limits: ResolvedLimits): void {
+function validatePath(path: string, limits: ResolvedLimits): readonly string[] {
   if (path.length === 0 || path.includes("\0")) fail(path.includes("\0") ? "nul-byte" : "malformed-archive");
   if (path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:[\\/]/u.test(path)) fail("absolute-path");
   // Tar paths are POSIX paths. Rejecting backslashes avoids a validator and
@@ -187,14 +190,17 @@ function validatePath(path: string, limits: ResolvedLimits): void {
   if (path.includes("\\")) fail("unsupported-format");
   const raw = path.endsWith("/") ? path.slice(0, -1) : path;
   const parts = raw.split("/");
+  while (parts[0] === ".") parts.shift();
   let depth = 0;
   for (const part of parts) {
     if (part === "..") fail("parent-traversal");
-    if (part === "") fail("malformed-archive");
-    if (part !== ".") depth += 1;
+    if (part === "" || part === ".") fail("malformed-archive");
+    depth += 1;
   }
+  if (parts.length > 0 && parts[0] === ".sandboxd") fail("reserved-path");
   if (Buffer.byteLength(path, "utf8") > limits.maxPathBytes) fail("path-length");
   if (depth > limits.maxPathDepth) fail("path-depth");
+  return parts;
 }
 
 function padded(size: number): number {
@@ -236,6 +242,8 @@ export function validateWorkspaceArchive(
   let headerCount = 0;
   let expandedBytes = 0;
   const entries: WorkspaceArchiveEntry[] = [];
+  const entryKinds = new Map<string, WorkspaceArchiveEntryKind>();
+  const entryParents = new Set<string>();
 
   while (offset + BLOCK_BYTES <= tar.byteLength) {
     const header = tar.subarray(offset, offset + BLOCK_BYTES);
@@ -278,7 +286,23 @@ export function validateWorkspaceArchive(
     if (type !== "0" && type !== "5") fail("unsafe-entry-type");
 
     const plainPath = prefix.length === 0 ? name : name.length === 0 ? prefix : `${prefix}/${name}`;
-    validatePath(plainPath, limits);
+    const parts = validatePath(plainPath, limits);
+    const canonicalPath = parts.join("/");
+    // `tar -C tree .` emits a harmless root directory header. It does not
+    // name a workspace member and is ignored after its type/size are checked.
+    if (canonicalPath.length === 0) {
+      if (type !== "5" || size !== 0) fail("malformed-archive");
+      offset = dataEnd;
+      continue;
+    }
+    if (entryKinds.has(canonicalPath)) fail("duplicate-path");
+    let parent = parts[0]!;
+    for (let i = 1; i < parts.length; i += 1) {
+      if (entryKinds.get(parent) === "file") fail("path-conflict");
+      entryParents.add(parent);
+      parent += `/${parts[i]!}`;
+    }
+    if (type === "0" && entryParents.has(canonicalPath)) fail("path-conflict");
 
     if (type === "5") {
       if (size !== 0) fail("malformed-archive");
@@ -289,6 +313,7 @@ export function validateWorkspaceArchive(
       if (!Number.isSafeInteger(expandedBytes) || expandedBytes > limits.maxExpandedBytes) fail("expanded-size");
       entries.push({ path: plainPath, kind: "file", sizeBytes: size });
     }
+    entryKinds.set(canonicalPath, type === "5" ? "directory" : "file");
     offset = dataEnd;
   }
 

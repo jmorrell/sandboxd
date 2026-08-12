@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 
 import { BackendCapabilitiesSchema, PROTOCOL_VERSION, SandboxInfoSchema } from "@sandboxd/protocol";
 import { SandboxdClientError, asSandboxdError } from "@sandboxd/client";
@@ -131,8 +132,8 @@ describe("capabilities (§6.4)", () => {
     expect(capabilities.process.stdin).toBe(false);
     expect(capabilities.process.pty).toBe(false);
     expect(capabilities.process.survivesDaemonRestart).toBe(false);
-    expect(capabilities.workspace.archiveTransfer).toBe(false);
-    expect(capabilities.workspace.checkpoint).toBe(false);
+    expect(capabilities.workspace.archiveTransfer).toBe(true);
+    expect(capabilities.workspace.checkpoint).toBe(true);
     expect(capabilities.network.guestEgress).toBe("disabled");
     expect(capabilities.secrets.injection).toBe(false);
     expect(capabilities.limits.maxSandboxes).toBe(h.config.maxSandboxes);
@@ -210,21 +211,52 @@ describe("session lifecycle over the wire (§6)", () => {
     ).toBe("invalid-argument");
   });
 
-  it("does not serve workspace or preview methods yet (§3.1, §6.4)", async () => {
+  it("does not serve preview methods yet (§3.1, §6.4)", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
     const session = created.session as unknown as Record<string, () => Promise<unknown>>;
 
-    // §6.4 reports these as `false`; calling them is an opaque backend
+    // §6.4 reports preview as unsupported; calling it is an opaque backend
     // failure, never a silently weaker approximation (§3.1 [TL-1]).
-    for (const method of ["putWorkspace", "getWorkspace", "checkpointWorkspace", "preview"]) {
+    for (const method of ["preview"]) {
       expect(await codeOf(session[method]!()), method).toBe("backend-failure");
     }
     // `exec` *is* served now (step 5a), so it validates its argument instead.
     expect(await codeOf(session["exec"]!())).toBe("invalid-argument");
     // And the sandbox is untouched by the attempts.
     expect((await created.session.inspect()).state).toBe("ready");
+  });
+
+  it("serves workspace download, checkpoint, and restore over RPC", async () => {
+    h = await createRpcHarness();
+    const { control: ctl } = await control();
+    const created = await ctl.create(createRequest("op-create"));
+    const write = await created.session.startCommand({
+      operationId: "op-write",
+      argv: ["/bin/sh", "-c", "printf x > rpc.txt"],
+    });
+    expect((await write.command.wait()).state).toBe("succeeded");
+    const archive = await created.session.getWorkspace();
+    const first = await archive.getReader().read();
+    expect(first.done).toBe(false);
+    expect(first.value?.byteLength).toBeGreaterThan(0);
+    const bytes = first.value!;
+    expect(await created.session.putWorkspace({
+      operationId: "op-put",
+      archiveSha256: createHash("sha256").update(bytes).digest("hex"),
+      compressedSizeBytes: bytes.byteLength,
+      expandedSizeBytes: 1,
+      gzip: true,
+    }, new ReadableStream({
+      start(controller) { controller.enqueue(bytes); controller.close(); },
+    }))).toMatchObject({ generation: 1 });
+
+    const checkpoint = await created.session.checkpointWorkspace("op-checkpoint");
+    expect(checkpoint.state).toBe("committed");
+    expect(await created.session.restoreWorkspaceCheckpoint(
+      "op-restore", checkpoint.checkpointId,
+    )).toMatchObject({ generation: 2 });
   });
 });
 

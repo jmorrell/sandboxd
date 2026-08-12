@@ -31,7 +31,8 @@
  *   row that probes stopped never started, so its operation is `failed`, not
  *   `outcome-unknown`; a `stopping` row that reaches `stopped` is `succeeded`.
  * - **Workspace symlink repair** (§8.4 pass 3, §10.1) is a guest-side
- *   operation. It is a documented no-op seam here and lands with step 6.
+ *   operation. Recovery reconnects a stopped machine when necessary, restores
+ *   the journaled generation, and returns it to the stopped state.
  */
 
 import { createHash } from "node:crypto";
@@ -42,6 +43,7 @@ import type { CommandReasonCode, CommandState, SandboxState } from "@sandboxd/pr
 
 import type { SandboxBackend } from "../backend/types.js";
 import { checkpointSessionDir, checkpointTempPath, checkpointsRoot } from "../checkpoints/paths.js";
+import { repairWorkspaceGeneration } from "../workspaces/service.js";
 import type { Clock } from "../clock.js";
 import type { DaemonConfig } from "../config.js";
 import { DeadlineExceededError, withDeadline } from "../deadline.js";
@@ -547,11 +549,28 @@ export class Reconciler {
    */
   async #repairTransfer(row: SandboxRow, report: ReconcileReport): Promise<void> {
     const probe = await this.#safeProbe(row.machine_name);
-    // SEAM (step 6): re-point `/workspace` at `workspace_generation` and delete
-    // unreferenced `/ws/gen-*` directories. Both are in-guest operations that
-    // need the exec surface (§10.1), which does not exist yet.
+    let repairFailed = false;
+    if (probe !== "missing") {
+      try {
+        const handle = probe === "running"
+          ? this.#backend.machineHandle(row.machine_name)
+          : await this.#backend.connectMachine(row.machine_name);
+        if (handle === null) {
+          repairFailed = true;
+        } else {
+          await repairWorkspaceGeneration(this.#backend, handle, row.workspace_generation);
+          if (probe === "stopped") await handle.stop();
+        }
+      } catch {
+        repairFailed = true;
+      }
+    }
     const base: SandboxState = probe === "running" ? "ready" : "stopped";
-    this.#repairTx(row, base, "outcome-unknown", { probe });
+    this.#repairTx(row, base, "outcome-unknown", {
+      probe,
+      workspaceGeneration: row.workspace_generation,
+      repairFailed,
+    });
     report.transitional.transfersUnknown += 1;
   }
 

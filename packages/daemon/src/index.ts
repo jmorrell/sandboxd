@@ -20,6 +20,7 @@ export * from "./backend/fake.js";
 export * from "./backend/types.js";
 export * from "./checkpoints/paths.js";
 export * from "./workspaces/archive-validation.js";
+export * from "./workspaces/service.js";
 export * from "./clock.js";
 export * from "./commands/rows.js";
 export * from "./commands/service.js";

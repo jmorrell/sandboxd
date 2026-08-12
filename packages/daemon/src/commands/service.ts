@@ -59,12 +59,9 @@ import {
   JOB_PROTOCOL_VERSION,
   JOB_RUNNER_PATH,
   JOB_RUNNER_TEXT,
-  JOB_TOOLCHAIN_MARKER,
-  JOB_TOOLCHAIN_ROOT,
   JOB_UNACKED_OUTPUT_BYTES,
   buildFakeJobLaunchArgv,
   buildSmolJobLaunchArgv,
-  buildSmolToolchainBootstrapArgv,
   encodeJobRequest,
   jobAckPath,
   jobCancelPath,
@@ -210,7 +207,6 @@ export class CommandService implements CommandRuntime {
   readonly #spool: CommandSpool;
   readonly #newCommandId: () => string;
   readonly #live = new Map<string, LiveCommand>();
-  readonly #preparedMachines = new Set<string>();
   #closed = false;
 
   constructor(deps: CommandServiceDeps) {
@@ -433,7 +429,6 @@ export class CommandService implements CommandRuntime {
     }
 
     const handle = this.#backend.machineHandle(spec.machineName);
-    await this.#ensureToolchain(spec.machineName, handle);
     const deadlineAt = this.#clock.now() + spec.timeoutSeconds * 1000;
     const nonce = randomBytes(24).toString("hex");
     const jobDir = this.#resolveGuestPath(spec.machineName, jobDirectory(spec.commandId));
@@ -495,32 +490,6 @@ export class CommandService implements CommandRuntime {
       nonce,
       deadlineAt,
     };
-  }
-
-  async #ensureToolchain(
-    machineName: string,
-    handle: ReturnType<SandboxBackend["machineHandle"]>,
-  ): Promise<void> {
-    if (this.#backend.id === "fake" || this.#preparedMachines.has(machineName)) return;
-    let current = "";
-    try {
-      current = new TextDecoder().decode(await handle.readFile(JOB_TOOLCHAIN_MARKER));
-    } catch {
-      // First command on a new machine: materialize below.
-    }
-    if (current !== this.#config.machineImage) {
-      const installed = await handle.run(
-        this.#config.machineImage,
-        buildSmolToolchainBootstrapArgv(this.#config.machineImage),
-        { timeoutSeconds: 120 },
-      );
-      if (installed.exitCode !== 0) throw launchFailure();
-    }
-    const probe = await handle.exec([`${JOB_TOOLCHAIN_ROOT}/bin/node`, "--version"], {
-      timeoutSeconds: 10,
-    });
-    if (probe.exitCode !== 0) throw launchFailure();
-    this.#preparedMachines.add(machineName);
   }
 
   /** Start polling the detached job and arm the daemon-side deadline backup. */

@@ -5,9 +5,10 @@ the first useful local version of `sandboxd`. It is intentionally small and
 plain: the daemon is a local adapter around `smolmachines`, not a general
 sandbox platform.
 
-The design incorporates the measured `smolmachines` 1.7.4 behavior in
+The design incorporates the measured `smolmachines` 1.7.7 behavior in
 `spikes/SPIKE_A1_3_FINDINGS.md`, `spikes/SPIKE_A1_4_FINDINGS.md`, and
-`spikes/SPIKE_A1_7_FINDINGS.md`, plus the repository-bootstrap decisions in
+`spikes/SPIKE_A1_7_FINDINGS.md`, with the 1.7.7 rebaseline recorded in
+`spikes/SPIKE_A1_9_SMOLMACHINES_1_7_7_FINDINGS.md`, plus the repository-bootstrap decisions in
 `SANDBOXD_BUILD_BRIEF.md`,
 `REPOSITORY_BOOTSTRAP_NOTES.md`, and `opencode-notes.md`.
 
@@ -72,20 +73,22 @@ allowlists.
 
 ## 3. Measured local backend facts
 
-The supported real backend is `smolmachines` **1.7.4**, target `"local"`.
+The supported real backend is `smolmachines` **1.7.7**, target `"local"`.
 These facts constrain the implementation:
 
 - A persistent machine keeps its disk across `stop()`, daemon restart, and
   `Machine.connect(name)`. Guest memory and running processes do not survive.
 - Daemon exit kills the local VM and running commands.
-- On the local target, `Machine.create({ image })` does not make later
-  `exec()` calls run in that OCI image. `Machine.run(image, argv)` does, but
-  it is a foreground container invocation: detached children are killed when
-  the invocation ends.
-- The daemon therefore uses one finite `run()` call to copy the pinned
-  image's Node/npm toolchain and required dynamic libraries into shared
-  persistent storage. Managed jobs then execute in the base VM through short
-  `exec()` calls using that private toolchain.
+- On the local target, `Machine.create({ image })` records the persistent OCI
+  image and later `exec()` calls run inside that image. Creation does not pull
+  the image implicitly, so the backend calls `pullImage()` before exposing the
+  machine as ready.
+- SDK file reads/writes and image-backed `exec()` share `/workspace`. Image
+  filesystem changes persist across exec and stop/start through the machine's
+  overlay. `/tmp`, `/run`, and `/dev/shm` are memory-backed and reset on stop.
+- Managed jobs execute directly with Node/npm from the pinned image. The 1.7.4
+  workaround that copied the toolchain and dynamic libraries into
+  `/workspace/.sandboxd/toolchain` has been removed.
 - Each SDK operation still runs one at a time. The daemon therefore keeps
   launch, status, output, and cancel calls short. A user command is detached
   before the launch call returns, so a running job does not occupy the SDK's
@@ -105,7 +108,8 @@ These facts constrain the implementation:
 - An exit code of 124 means timeout only when the daemon's armed deadline has
   passed. Otherwise it is an ordinary user exit code.
 - A published port plus `resources.network: true` enables ordinary public
-  guest egress in 1.7.4. A top-level `network: true` is ignored.
+  guest egress. 1.7.7 also accepts top-level `network`, but sandboxd keeps the
+  canonical resource field.
 - Port mappings are chosen at machine creation and bind on host loopback.
 - The default guest is minimal; the supported development image supplies the
   Node/Wrangler toolchain and `git`/`gh`.
@@ -225,7 +229,7 @@ omitting it. The real local backend reports, at minimum:
 ```ts
 {
   protocolVersion: 1,
-  backend: { id: "smol-local", version: "1.7.4" },
+  backend: { id: "smol-local", version: "1.7.7" },
   lifecycle: {
     persistentDisk: true, stopStart: true,
     memorySuspend: false, vmSnapshot: false, fork: false
@@ -335,7 +339,7 @@ survive restart as interrupted with `daemon-restart`; never relaunch or adopt a
 detached job. The VM dies with the daemon, so the runner is not a durable
 service across daemon restarts.
 Reconnect persistent machines with `Machine.connect(name, { target: "local" })`.
-Because 1.7.4 has no non-starting probe, cleanup after a daemon restart may
+Because 1.7.7 has no non-starting probe, cleanup after a daemon restart may
 briefly boot a stopped machine before stopping or deleting it.
 Repair or fail in-progress workspace/checkpoint operations, expire overdue
 sandboxes, and garbage-collect machines/disks/ports for terminal rows. Missing
@@ -421,18 +425,24 @@ API to stage archive bytes. Do not reach through the SDK to Smol's host
 storage layout.
 
 `/workspace/.sandboxd` is reserved for daemon-owned runtime files, including
-the image-derived toolchain and live job state. Workspace upload rejects that
+live job state. Workspace upload rejects that
 top-level name, and downloads/checkpoints exclude it. User code can still
 modify it because commands share the same single-tenant workspace;
 per-command cancellation is therefore cooperative. VM stop/delete remains
 the hard containment boundary.
 
-Workspace generations use an idempotent symlink/rename scheme. A checkpoint
-contains uncommitted files plus enough metadata to restore the workspace; a
-Git commit alone is not a checkpoint. Store a digest, byte size, state, and
-retention time in SQLite. Checkpoints are written to a staging file, verified,
-atomically finalized, then marked committed. Recovery adopts only complete,
-digest-valid staging files and removes partial files.
+The 1.7.7 image path exposes `/workspace` as a persistent mount, so its root
+cannot be replaced by a symlink. Workspace generations instead live on that
+same filesystem under `.sandboxd/workspaces`. Activation quiesces commands,
+writes a durable switch marker, and renames top-level entries through the old
+and new generation directories. A completed RPC observes the whole new tree;
+after a crash, startup recovery finishes the recorded switch and then restores
+the journaled generation before accepting calls. A checkpoint contains
+uncommitted files plus enough metadata to restore the workspace; a Git commit
+alone is not a checkpoint. Store a digest, byte size, state, and retention time
+in SQLite. Checkpoints are written to a staging file, verified, atomically
+finalized, then marked committed. Recovery adopts only complete, digest-valid
+staging files and removes partial files.
 
 Checkpoint and archive limits are daemon-owned. Create and transfer admission
 requires adequate state-volume space; a full volume fails the whole operation,
@@ -488,37 +498,31 @@ The milestone is complete when the real smol-local integration suite proves:
     executable's fallback.
 
 The real backend cannot implement the fake backend's machine-enumeration test
-hooks with the public 1.7.4 SDK. Real cleanup is verified through create,
+hooks with the public 1.7.7 SDK. Real cleanup is verified through create,
 connect, and delete behavior instead of an incomplete process-local list.
 
 ## 13. Next work and implementation order
 
-The current checkpoint has lifecycle, journal/recovery foundations, the real
-smol-local adapter, and detached managed commands. The next implementation
-slice is workspace transfer and checkpoints:
+The current checkpoint has lifecycle, journal/recovery, the 1.7.7 smol-local
+adapter, detached managed commands, and the workspace/checkpoint slice:
 
 1. Reserve `.sandboxd` and implement safe archive validation.
 2. Implement atomic workspace generations for upload/download.
 3. Implement checkpoint creation, restore, retention, and crash recovery.
 4. Integrate final checkpoint behavior with safe destroy.
 
-After that, materialize repositories, run a fresh `npm ci` with the private
-toolchain, add the Wrangler preview smoke test, then complete expiry/GC and the
-full acceptance suite. The longer ordering is:
+The fake and local-mac suites now cover those mechanics. The next slice is to
+validate them on `debian-mbp`, materialize a real fixture repository, run a
+fresh `npm ci` with the pinned image toolchain, and complete the Wrangler
+preview smoke test. After that, complete expiry/GC and the full acceptance
+suite. The remaining ordering is:
 
-1. Finish protocol schemas, errors, capabilities, and operation IDs.
-2. Make backend selection fail closed; keep the fake backend test-injected.
-3. Implement the SQLite journal, lifecycle state machine, idempotency, refs,
-   fencing, and startup reconciliation.
-4. Implement `SmolLocalBackend` against pinned 1.7.4 and run lifecycle,
-   persistence, managed-job, management-call-timeout, egress, and preview
-   integration tests.
-5. Implement workspace generations, archive validation, checkpoints, restore,
-   and safe destruction.
-6. Implement and test the narrow detached guest runner described above.
-7. Add repository materialization, fresh `npm ci`, and the preview smoke test.
-8. Add expiry/GC and the full acceptance suite.
-9. Build the thin OpenCode adapter in a neutral host directory, including the
+1. Run the 1.7.7 lifecycle, persistence, managed-job, workspace, checkpoint,
+   egress, and preview integration suite on `debian-mbp`.
+2. Add a deterministic repository fixture, fresh `npm ci`, and the Wrangler
+   preview smoke test.
+3. Add expiry/GC and the full acceptance suite.
+4. Build the thin OpenCode adapter in a neutral host directory, including the
    personal dedicated GitHub-token exception only when its redaction, scope,
    expiry, and revocation behavior are explicit.
 
@@ -528,6 +532,8 @@ full acceptance suite. The longer ordering is:
   for future custom Dockerfiles.
 - The exact dedicated GitHub token type and provisioning path for the later
   personal OpenCode slice.
+- Post-milestone only: benchmark a secret-free prepared golden and repeated
+  local `forkBatch()` fan-out. Milestone one continues to report `fork: false`.
 - The final numeric limits for output, workspace, checkpoints, transfer size,
   and host capacity after real integration measurements.
 

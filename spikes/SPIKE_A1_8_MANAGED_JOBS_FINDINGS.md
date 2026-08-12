@@ -2,6 +2,10 @@
 
 Date: 2026-08-11
 
+> Superseded for the supported backend by A1.9. `smolmachines` 1.7.7 makes
+> persistent image-backed `exec()` run inside the configured OCI image, so the
+> copied-toolchain workaround below is retained only as 1.7.4 history.
+
 ## Question
 
 Can sandboxd launch a detached Node-based job from its pinned OCI image, then

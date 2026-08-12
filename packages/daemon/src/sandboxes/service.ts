@@ -30,9 +30,9 @@
  * - **Commands** are owned by `commands/service.ts`; this service reaches them
  *   only through {@link CommandRuntime} for §9.4's stop-order, which keeps the
  *   dependency one-way.
- * - **Checkpoints** — step 6. §8.5's final-checkpoint policy is a documented
- *   seam ({@link FinalCheckpointPolicy}) invoked between admit and
- *   `Machine.delete`.
+ * - **Checkpoints** are supplied through {@link FinalCheckpointPolicy}, invoked
+ *   between admit and `Machine.delete`, which keeps lifecycle policy separate
+ *   from archive mechanics.
  */
 
 import type { ZodType } from "zod";
@@ -41,6 +41,7 @@ import type {
   CreateSandboxRequest,
   DestroyResult,
   Permission,
+  PreviewInfo,
   SandboxInfo,
   SandboxState,
 } from "@sandboxd/protocol";
@@ -49,6 +50,7 @@ import {
   DestroyResultSchema,
   PERMISSIONS,
   PermissionPolicySchema,
+  PreviewInfoSchema,
   SandboxInfoSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
@@ -74,6 +76,7 @@ import { CryptoIdSource, machineNameFor } from "./naming.js";
 import type { SandboxRow } from "./rows.js";
 import { loadSandboxRow, requireSandboxRow, toSandboxInfo } from "./rows.js";
 import { assertAdmissible } from "./state-machine.js";
+import { initializeWorkspaceLayout } from "../workspaces/service.js";
 
 // --------------------------------------------------------------------------
 // Public request/response shapes
@@ -115,7 +118,7 @@ export interface CreatedSandboxRecord {
 export const FULL_SESSION_POLICY: readonly Permission[] = Object.freeze([...PERMISSIONS]);
 
 // --------------------------------------------------------------------------
-// The final-checkpoint seam (§8.5 [rev-4]; implemented in step 6)
+// The final-checkpoint boundary (§8.5 [rev-4])
 // --------------------------------------------------------------------------
 
 export interface FinalCheckpointRequest {
@@ -136,15 +139,12 @@ export type FinalCheckpointPolicy = (
 ) => Promise<DestroyResult["finalCheckpoint"]>;
 
 /**
- * The step-2b policy: never write a checkpoint.
+ * The fail-closed fallback policy used when no checkpoint service is wired.
  *
  * For `discardWorkspace: true` this is exactly what §8.5 [rev-4] specifies.
- * For the default path it is a **placeholder**: §8.5 requires an actual final
- * checkpoint whose failure fails the destroy, and §10.3 requires the archive
- * machinery that implementation-order step 6 builds. Reporting
- * `{ skipped: "discarded" }` is the honest description of what this build
- * does — it does not pretend a checkpoint was taken — but it is **not** the
- * final semantics and must be revisited at step 6.
+ * Production startup supplies the real workspace checkpoint policy. Keeping a
+ * fail-closed default prevents tests or alternate embedders that omit it from
+ * silently deleting a workspace without the required final checkpoint.
  */
 export const DISCARDING_FINAL_CHECKPOINT_POLICY: FinalCheckpointPolicy = async (request) => {
   // Expiry is best effort. Explicit destroy is safe by default: without a
@@ -280,6 +280,26 @@ export class SandboxService {
     return toSandboxInfo(row);
   }
 
+  /** Return the predeclared loopback mapping without probing or waking the VM. */
+  async preview(sessionId: string): Promise<PreviewInfo> {
+    if (this.#backend.id !== "smol-local") {
+      throw failure(createSandboxdError("backend-failure", { retryable: false }), {
+        internalReason: "preview-backend-unsupported",
+      });
+    }
+    const row = requireSandboxRow(this.#journal.db, sessionId);
+    if (row.preview_host_port === null || row.preview_guest_port === null || row.state === "destroyed") {
+      throw failure(createSandboxdError("invalid-state"), { internalReason: "preview-unavailable" });
+    }
+    return PreviewInfoSchema.parse({
+      displayName: row.display_name,
+      guestPort: row.preview_guest_port,
+      localUrl: `http://127.0.0.1:${row.preview_host_port}`,
+      access: "loopback-unauthenticated",
+      protocols: ["http", "websocket", "tcp"],
+    });
+  }
+
   // ------------------------------------------------------------------------
   // create (§8.5, §12, §11)
   // ------------------------------------------------------------------------
@@ -323,7 +343,7 @@ export class SandboxService {
       },
       effect: async () => {
         try {
-          await this.#backend.createMachine({
+          const handle = await this.#backend.createMachine({
             machineName,
             image: this.#config.machineImage,
             network: this.#config.machineNetwork,
@@ -335,6 +355,7 @@ export class SandboxService {
                 ? []
                 : (req.ports ?? []).map((port) => ({ guest: port.guest, host: hostPort as number })),
           });
+          await initializeWorkspaceLayout(this.#backend, handle);
         } catch (error) {
           // §8.4 pass 3: "Never leak a machine." The journal already owns this
           // machine name (UNIQUE), so a best-effort delete here can only

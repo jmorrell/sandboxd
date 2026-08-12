@@ -15,6 +15,9 @@ const machine = await Machine.create(
 );
 
 try {
+  // Image-backed persistent exec does not pull implicitly. Production creation
+  // performs the same explicit pull before exposing the machine as ready.
+  const pulled = await machine.pullImage(image);
   await machine.writeFile("/workspace/from-sdk.txt", "sdk-write", 0o600);
   const sdkWriteFromImage = await machine.exec([
     "/bin/sh",
@@ -43,6 +46,7 @@ try {
   ]);
 
   console.log(JSON.stringify({
+    pulled,
     sdkWriteVisibleInImage: sdkWriteFromImage.stdout,
     imageWriteVisibleToSdk: imageWriteFromSdk,
     afterRestart: afterRestart.stdout,

@@ -137,7 +137,7 @@ export function ensureStateRoot(stateRoot: string): void {
 }
 
 /** `fsync` a directory so a rename into it is durable. */
-function fsyncDir(path: string): void {
+export function fsyncDir(path: string): void {
   let fd: number | undefined;
   try {
     fd = openSync(path, fsConstants.O_RDONLY);
@@ -148,6 +148,12 @@ function fsyncDir(path: string): void {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** Rename a fully written file and durably order the containing directory. */
+export function durableRenameSync(from: string, to: string): void {
+  renameSync(from, to);
+  fsyncDir(dirname(to));
 }
 
 /**

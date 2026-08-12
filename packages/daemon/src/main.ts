@@ -28,6 +28,8 @@ import type { Clock } from "./clock.js";
 import { SystemClock } from "./clock.js";
 import type { DaemonConfig } from "./config.js";
 import { createDaemonConfig } from "./config.js";
+import { DeadlineExceededError, withDeadline } from "./deadline.js";
+import { SandboxdException } from "./errors.js";
 import type { FaultInjector } from "./faults.js";
 import { NoopFaultInjector } from "./faults.js";
 import { CommandService } from "./commands/service.js";
@@ -43,6 +45,7 @@ import { startRpcServer } from "./rpc/server.js";
 import type { RpcContext } from "./rpc/targets.js";
 import { SandboxService } from "./sandboxes/service.js";
 import { SessionMutex } from "./sessions/mutex.js";
+import { WorkspaceService } from "./workspaces/service.js";
 
 /** §6.2: the default listener path inside the state root. */
 export const RPC_SOCKET_FILENAME = "rpc.sock";
@@ -71,6 +74,7 @@ export interface Daemon {
   readonly journal: Journal;
   readonly service: SandboxService;
   readonly commands: CommandService;
+  readonly workspaces: WorkspaceService;
   readonly backend: SandboxBackend;
   readonly grant: string;
   /** Populated by `start()`. */
@@ -105,7 +109,38 @@ export function createDaemon(options: DaemonOptions): Daemon {
   const grant = ensureDevGrant(config.stateRoot);
   const backend = constructBackend(options);
   const mutex = new SessionMutex();
-  const service = new SandboxService({ journal, clock, faults, mutex, backend, config });
+  const workspaces = new WorkspaceService({
+    journal, clock, faults, mutex, backend, retentionDays: config.retentionDays,
+  });
+  const service = new SandboxService({
+    journal,
+    clock,
+    faults,
+    mutex,
+    backend,
+    config,
+    finalCheckpointPolicy: async (request) => {
+      if (request.discardWorkspace) return { skipped: "discarded" as const };
+      try {
+        return await withDeadline(
+          clock,
+          config.finalCheckpointTimeoutMs,
+          "final-checkpoint",
+          workspaces.createFinalCheckpoint(request.sessionId, request.operationId),
+        );
+      } catch (error) {
+        if (request.reason === "destroy") throw error;
+        if (error instanceof DeadlineExceededError) return { skipped: "timeout" as const };
+        if (error instanceof SandboxdException && error.wire.code === "host-capacity") {
+          return { skipped: "no-space" as const };
+        }
+        if (error instanceof SandboxdException && error.wire.code === "limit-exceeded") {
+          return { skipped: "too-large" as const };
+        }
+        return { skipped: "corrupt" as const };
+      }
+    },
+  });
 
   // §9: the command runtime. It depends on the journal and the backend, and
   // the sandbox service depends on it only through `CommandRuntime` (§9.4's
@@ -136,6 +171,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
     journal,
     service,
     commands,
+    workspaces,
     backend,
     grant,
     get recovery() {
@@ -154,6 +190,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
         journal,
         service,
         commands,
+        workspaces,
         clock,
         // Validated here, so an incoherent claim fails startup (§6.4).
         capabilities: buildCapabilities(backend, config),

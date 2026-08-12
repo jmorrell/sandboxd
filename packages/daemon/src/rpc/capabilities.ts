@@ -36,8 +36,9 @@ export const MAX_CHECKPOINT_BYTES = 512 * MIB;
  *
  * So the fake claims exactly what `FakeBackend` actually does — a persistent
  * disk that survives stop/start and daemon restart — and `false` for
- * everything it does not: no process execution yet, no workspace transfer, no
- * ingress at all (the fake allocates no ports on the host).
+ * everything it does not. Process execution and workspace transfer are now
+ * implemented against it; it still has no ingress (the fake allocates no host
+ * ports).
  */
 export const FAKE_CAPABILITIES: Readonly<
   Pick<BackendCapabilities, "lifecycle" | "process" | "ingress" | "network">
@@ -79,12 +80,10 @@ export const FAKE_CAPABILITIES: Readonly<
 });
 
 /**
- * Claims that are still `false` for **both** backends in this build, because
- * the code does not exist yet (steps 5–7). They are stated, not omitted, which
- * is §6.4's whole point.
+ * Workspace behavior implemented in the daemon and shared by both backends.
  */
-const UNIMPLEMENTED_IN_THIS_BUILD = Object.freeze({
-  workspace: Object.freeze({ archiveTransfer: false, checkpoint: false }),
+const IMPLEMENTED_WORKSPACE_CAPABILITIES = Object.freeze({
+  workspace: Object.freeze({ archiveTransfer: true, checkpoint: true }),
 });
 
 /**
@@ -107,9 +106,8 @@ export function buildCapabilities(
     lifecycle: { ...base.lifecycle },
     process: { ...base.process },
     workspace: {
-      ...UNIMPLEMENTED_IN_THIS_BUILD.workspace,
-      // §10.2 / §13 bounds are stated even while the transfer path is absent:
-      // a client must be able to size a request before trying one.
+      ...IMPLEMENTED_WORKSPACE_CAPABILITIES.workspace,
+      // §10.2 / §13 bounds let clients size a request before transferring it.
       maxTransferBytes: MAX_COMPRESSED_TRANSFER_BYTES,
       maxCheckpointBytes: MAX_CHECKPOINT_BYTES,
     },

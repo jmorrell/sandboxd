@@ -16,24 +16,23 @@
  *   bump therefore de-authorizes an already-constructed target instantly,
  *   without anyone writing `revoked_at` [rev-1].
  *
- * ## Deliberately absent methods
- *
- * §6's `SandboxSession` also declares `exec`, `putWorkspace`, `getWorkspace`,
- * `checkpointWorkspace`, `restoreWorkspaceCheckpoint` and `preview`. They are
- * absent here rather than stubbed: a capability that answers `backend-failure`
- * is indistinguishable from a broken one, and §3.1 [TL-1] is explicit that
- * "Unsupported features are reported through capability discovery (§6.4)
- * rather than approximated with weaker semantics". They arrive with steps 5–7,
- * each already having a permission assigned in {@link SESSION_PERMISSIONS}.
+ * `preview` remains deliberately absent until the preview slice lands. The
+ * implemented command and workspace methods below each retain their own
+ * permission in {@link SESSION_PERMISSIONS}.
  */
 
 import type {
+  ArchiveStream,
   DestroyResult,
   ExecRequest,
   Permission,
+  PreviewInfo,
+  PutWorkspaceRequest,
   SandboxInfo,
+  WorkspaceRevision,
+  WorkspaceCheckpoint,
 } from "@sandboxd/protocol";
-import { OperationIdSchema, createSandboxdError } from "@sandboxd/protocol";
+import { CheckpointIdSchema, OperationIdSchema, createSandboxdError } from "@sandboxd/protocol";
 
 import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
@@ -42,6 +41,7 @@ import { requireCommandRow } from "../commands/rows.js";
 import { currentGeneration, requirePermission } from "../refs/permissions.js";
 import type { SandboxService } from "../sandboxes/service.js";
 import { CommandTarget } from "./command-target.js";
+import type { WorkspaceService } from "../workspaces/service.js";
 
 /**
  * Which permission each §6 method requires. Listed in full — including the
@@ -67,6 +67,7 @@ export interface TargetContext {
   readonly service: SandboxService;
   /** §9's runtime. Absent only in tests that exercise lifecycle alone. */
   readonly commands?: CommandService;
+  readonly workspaces?: WorkspaceService;
 }
 
 export interface SessionTargetState {
@@ -163,6 +164,11 @@ export class SessionTarget {
     return this.#ctx.service.inspect(this.#state.sessionId);
   }
 
+  async preview(): Promise<PreviewInfo> {
+    this.#require(SESSION_PERMISSIONS.preview);
+    return this.#ctx.service.preview(this.#state.sessionId);
+  }
+
   async stop(operationId: string): Promise<SandboxInfo> {
     this.#require(SESSION_PERMISSIONS.stop);
     return this.#ctx.service.stop({
@@ -215,6 +221,52 @@ export class SessionTarget {
     return this.exec(request);
   }
 
+  async putWorkspace(
+    request: PutWorkspaceRequest,
+    archive: ArchiveStream,
+  ): Promise<WorkspaceRevision> {
+    this.#require(SESSION_PERMISSIONS.putWorkspace);
+    return this.#requireWorkspaces().putWorkspace({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+    }, request, archive);
+  }
+
+  async getWorkspace(): Promise<ArchiveStream> {
+    this.#require(SESSION_PERMISSIONS.getWorkspace);
+    return this.#requireWorkspaces().getWorkspace({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+    });
+  }
+
+  async checkpointWorkspace(operationId: string): Promise<WorkspaceCheckpoint> {
+    this.#require(SESSION_PERMISSIONS.checkpointWorkspace);
+    return this.#requireWorkspaces().checkpointWorkspace({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+    }, validOperationId(operationId));
+  }
+
+  async restoreWorkspaceCheckpoint(
+    operationId: string,
+    checkpointId: string,
+  ): Promise<WorkspaceRevision> {
+    this.#require(SESSION_PERMISSIONS.restoreWorkspaceCheckpoint);
+    const parsed = CheckpointIdSchema.safeParse(checkpointId);
+    if (!parsed.success) {
+      throw failure(createSandboxdError("invalid-argument"), { internalReason: "checkpoint-id-invalid" });
+    }
+    return this.#requireWorkspaces().restoreWorkspaceCheckpoint({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+    }, validOperationId(operationId), parsed.data);
+  }
+
   #requireCommands(): CommandService {
     const commands = this.#ctx.commands;
     if (commands === undefined) {
@@ -223,6 +275,16 @@ export class SessionTarget {
       });
     }
     return commands;
+  }
+
+  #requireWorkspaces(): WorkspaceService {
+    const workspaces = this.#ctx.workspaces;
+    if (workspaces === undefined) {
+      throw failure(createSandboxdError("backend-failure", { retryable: false }), {
+        internalReason: "workspace-runtime-absent",
+      });
+    }
+    return workspaces;
   }
 
   /**

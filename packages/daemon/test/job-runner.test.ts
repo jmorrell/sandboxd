@@ -14,7 +14,6 @@ import {
   JOB_UNACKED_OUTPUT_BYTES,
   buildFakeJobLaunchArgv,
   buildSmolJobLaunchArgv,
-  buildSmolToolchainBootstrapArgv,
   encodeJobRequest,
   formatEventSequence,
   jobEventPath,
@@ -143,12 +142,6 @@ describe("managed job runner protocol", () => {
     expect(fake[2]).not.toContain(COMMAND_ID);
     expect(() => buildFakeJobLaunchArgv(COMMAND_ID, "node")).toThrow(/absolute/u);
 
-    const bootstrap = buildSmolToolchainBootstrapArgv("node:24-bookworm");
-    expect(bootstrap.slice(0, 4)).toEqual([
-      "/bin/sh", "-c", expect.any(String), "sandboxd-toolchain",
-    ]);
-    expect(bootstrap[2]).not.toContain("node:24-bookworm");
-    expect(bootstrap.at(-1)).toBe("node:24-bookworm");
   });
 
   it("is syntactically valid self-contained Node ESM", () => {

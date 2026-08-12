@@ -14,25 +14,27 @@
  *
  * ## Methods deliberately absent
  *
- * §6's `SandboxSession` also declares `exec`, `putWorkspace`, `getWorkspace`,
- * `checkpointWorkspace`, `restoreWorkspaceCheckpoint` and `preview`; `Command`
- * declares `events` and `cancel`. They are not defined here. Cap'n Web answers
+ * `SandboxSession.preview` is not defined yet. Cap'n Web answers
  * a call to an undefined method with an error, which `sanitizeOutgoingError`
  * turns into an opaque `backend-failure` — so an unimplemented feature is not
  * silently approximated (§3.1 [TL-1]) and its absence is discoverable through
- * `capabilities()` (§6.4), which reports `process.exec: false` and
- * `workspace.archiveTransfer: false` in this build.
+ * `capabilities()` (§6.4), which reports preview ingress separately.
  */
 
 import { RpcTarget } from "capnweb";
 
 import type {
   BackendCapabilities,
+  ArchiveStream,
   CommandEvent,
   CommandInfo,
   DestroyResult,
   ExecRequest,
+  PutWorkspaceRequest,
+  PreviewInfo,
   SandboxInfo,
+  WorkspaceRevision,
+  WorkspaceCheckpoint,
 } from "@sandboxd/protocol";
 import {
   CommandEventsOptionsSchema,
@@ -40,6 +42,8 @@ import {
   CreateSandboxRequestSchema,
   DestroySandboxRequestSchema,
   ExecRequestSchema,
+  PutWorkspaceRequestSchema,
+  CheckpointIdSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -49,6 +53,7 @@ import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
 import type { CommandService } from "../commands/service.js";
 import type { SandboxService } from "../sandboxes/service.js";
+import type { WorkspaceService } from "../workspaces/service.js";
 import type { CommandTarget } from "../targets/command-target.js";
 import type { RestoreDeps } from "../targets/restore.js";
 import { restoreTarget } from "../targets/restore.js";
@@ -76,6 +81,7 @@ export interface RpcContext {
   readonly journal: Journal;
   readonly service: SandboxService;
   readonly commands: CommandService;
+  readonly workspaces: WorkspaceService;
   readonly clock: Clock;
   readonly capabilities: BackendCapabilities;
   /** The expected dev grant (§12). Never logged, never returned. */
@@ -289,6 +295,7 @@ function targetContext(ctx: RpcContext): RestoreDeps {
     journal: ctx.journal,
     service: ctx.service,
     commands: ctx.commands,
+    workspaces: ctx.workspaces,
     now: ctx.clock.now(),
   };
 }
@@ -320,6 +327,10 @@ export class SessionRpcTarget extends RpcTarget {
 
   inspect(): Promise<SandboxInfo> {
     return guard(this.#connection.calls, () => this.#target.inspect());
+  }
+
+  preview(): Promise<PreviewInfo> {
+    return guard(this.#connection.calls, () => this.#target.preview());
   }
 
   stop(operationId: unknown): Promise<SandboxInfo> {
@@ -380,6 +391,33 @@ export class SessionRpcTarget extends RpcTarget {
         info: created.info,
       };
     });
+  }
+
+  putWorkspace(request: unknown, archive: ArchiveStream): Promise<WorkspaceRevision> {
+    return guard(this.#connection.calls, () => {
+      const req = validate<PutWorkspaceRequest>(
+        PutWorkspaceRequestSchema,
+        request,
+        "put-workspace-request-invalid",
+      );
+      return this.#target.putWorkspace(req, archive);
+    });
+  }
+
+  getWorkspace(): Promise<ArchiveStream> {
+    return guard(this.#connection.calls, () => this.#target.getWorkspace());
+  }
+
+  checkpointWorkspace(operationId: unknown): Promise<WorkspaceCheckpoint> {
+    return guard(this.#connection.calls, () =>
+      this.#target.checkpointWorkspace(asOperationId(operationId)));
+  }
+
+  restoreWorkspaceCheckpoint(operationId: unknown, checkpointId: unknown): Promise<WorkspaceRevision> {
+    return guard(this.#connection.calls, () => this.#target.restoreWorkspaceCheckpoint(
+      asOperationId(operationId),
+      validate<string>(CheckpointIdSchema, checkpointId, "checkpoint-id-invalid"),
+    ));
   }
 }
 
