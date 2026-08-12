@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "check": "npm run lint && npm run typecheck && npm test",
-    "lint": "oxlint --config oxlint.config.ts packages scripts test vitest.config.ts",
+    "lint": "oxlint --config oxlint.config.ts --deny-warnings packages scripts test vitest.config.ts vitest.soak.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:mutation": "node scripts/run-mutation.mjs",
