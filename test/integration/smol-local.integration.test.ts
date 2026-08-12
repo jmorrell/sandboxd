@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SmolLocalBackend } from "../../packages/daemon/src/backend/smol-local.js";
+import { connect, asSandboxdError } from "../../packages/client/src/index.js";
+import type { ClientSession } from "../../packages/client/src/index.js";
+import type { CommandEvent } from "../../packages/protocol/src/index.js";
 import type { ExecStreamEvent, MachineSpec } from "../../packages/daemon/src/backend/types.js";
 import {
   JOB_PROTOCOL_VERSION,
@@ -22,6 +25,9 @@ import {
 } from "../../packages/daemon/src/commands/job-runner.js";
 import { createDaemon } from "../../packages/daemon/src/main.js";
 import { createDaemonConfig } from "../../packages/daemon/src/config.js";
+import { SystemClock } from "../../packages/daemon/src/clock.js";
+import { advanceFence } from "../../packages/daemon/src/refs/permissions.js";
+import { SessionMutex } from "../../packages/daemon/src/sessions/mutex.js";
 import { validateWorkspaceArchive } from "../../packages/daemon/src/workspaces/archive-validation.js";
 
 const enabled = process.env["SANDBOXD_IT"] === "1";
@@ -170,6 +176,241 @@ async function waitForCommand(
     if (Date.now() > deadline) throw new Error("command did not become terminal");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+}
+
+async function readStream(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+    length += chunk.byteLength;
+  }
+  const result = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
+
+describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () => {
+  it("proves RPC, isolation, persistence, recovery, expiry, and destruction", async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), "sandboxd-acceptance-"));
+    const archiveDir = mkdtempSync(join(tmpdir(), "sandboxd-acceptance-archive-"));
+    const archivePath = join(archiveDir, "workspace.tar.gz");
+    const hostMarker = join(stateRoot, "guest-must-not-touch-host");
+    const config = createDaemonConfig({
+      stateRoot,
+      machineImage: image!,
+      hostTotalMb: 16_384,
+      maxSandboxes: 1,
+      resourceAllocation: { cpus: 1, memoryMb: 1024, storageGb: 4 },
+    });
+    let daemon = createDaemon({ config, backend: new SmolLocalBackend() });
+    let connection: ReturnType<typeof connect> | undefined;
+
+    const open = async () => {
+      connection = connect({ socketPath: join(stateRoot, "rpc.sock") });
+      const control = await connection.authenticate(daemon.grant);
+      return { control, capabilities: await connection.capabilities(control) };
+    };
+
+    try {
+      execFileSync("/usr/bin/tar", [
+        "--format=ustar", "-czf", archivePath, "--exclude=./.sandboxd", "-C", wranglerFixture, ".",
+      ]);
+      const archive = new Uint8Array(readFileSync(archivePath));
+      const archiveSummary = validateWorkspaceArchive(archive, { gzip: true });
+
+      await daemon.start();
+      const rejected = connect({ socketPath: join(stateRoot, "rpc.sock") });
+      await expect(rejected.authenticate("x".repeat(43))).rejects.toSatisfy(
+        (error: unknown) => asSandboxdError(error)?.code === "invalid-reference",
+      );
+      rejected.close();
+
+      let { control, capabilities } = await open();
+      expect(capabilities.backend).toEqual({ id: "smol-local", version: "1.7.7" });
+      expect(capabilities.network.guestEgress).toBe("unrestricted");
+      expect(capabilities.lifecycle).toMatchObject({
+        persistentDisk: true,
+        stopStart: true,
+        memorySuspend: false,
+        fork: false,
+      });
+      expect(capabilities.process).toMatchObject({
+        exec: true,
+        streamingOutput: true,
+        outputReplay: true,
+        signals: true,
+      });
+      expect(capabilities.limits).toMatchObject({
+        maxSandboxes: 1,
+        maxConcurrentCommandsPerSandbox: 8,
+      });
+
+      const created = await control.create({
+        operationId: "accept-create",
+        ports: [{ guest: 8787 }],
+      });
+      const replay = await control.create({
+        operationId: "accept-create",
+        ports: [{ guest: 8787 }],
+      });
+      expect(replay.info.sessionId).toBe(created.info.sessionId);
+      expect(replay.sessionRef).not.toBe(created.sessionRef);
+      await expect(control.create({ operationId: "accept-create" })).rejects.toSatisfy(
+        (error: unknown) => asSandboxdError(error)?.code === "operation-conflict",
+      );
+      await expect(control.create({ operationId: "accept-over-capacity" })).rejects.toSatisfy(
+        (error: unknown) => asSandboxdError(error)?.code === "limit-exceeded",
+      );
+
+      const isolated = await created.session.startCommand({
+        operationId: "accept-isolated-command",
+        argv: [
+          "/bin/sh", "-c",
+          "touch \"$1\" 2>/dev/null; printf guest-out; printf guest-err >&2",
+          "sandboxd", hostMarker,
+        ],
+      });
+      expect((await isolated.command.wait()).state).toBe("succeeded");
+      const firstEvents = await readCommandEvents(await isolated.command.events({ after: 0 }));
+      const replayedEvents = await readCommandEvents(await isolated.command.events({ after: 0 }));
+      expect(commandText(firstEvents, "stdout")).toBe("guest-out");
+      expect(commandText(firstEvents, "stderr")).toBe("guest-err");
+      expect(replayedEvents.map((event) => event.sequence)).toEqual(
+        firstEvents.map((event) => event.sequence),
+      );
+      expect(existsSync(hostMarker)).toBe(false);
+
+      const revision = await created.session.putWorkspace({
+        operationId: "accept-put-workspace",
+        archiveSha256: createHash("sha256").update(archive).digest("hex"),
+        compressedSizeBytes: archive.byteLength,
+        expandedSizeBytes: archiveSummary.expandedBytes,
+        gzip: true,
+      }, new ReadableStream({
+        start(controller) { controller.enqueue(archive); controller.close(); },
+      }));
+      expect(revision.generation).toBe(1);
+      await runSuccessful(created.session, "accept-write-original", [
+        "/bin/sh", "-c", "printf original > checkpoint.txt",
+      ]);
+      const checkpoint = await created.session.checkpointWorkspace("accept-checkpoint");
+      expect(checkpoint.state).toBe("committed");
+      await runSuccessful(created.session, "accept-write-changed", [
+        "/bin/sh", "-c", "printf changed > checkpoint.txt",
+      ]);
+      expect((await created.session.restoreWorkspaceCheckpoint(
+        "accept-restore", checkpoint.checkpointId,
+      )).generation).toBe(2);
+      expect(await commandOutput(created.session, "accept-read-restored", [
+        "/bin/cat", "/workspace/checkpoint.txt",
+      ])).toBe("original");
+
+      const downloaded = await readStream(await created.session.getWorkspace());
+      expect(validateWorkspaceArchive(downloaded, { gzip: true }).entries).toBeGreaterThan(0);
+      expect((await created.session.stop("accept-stop")).state).toBe("stopped");
+      expect((await created.session.start("accept-start")).state).toBe("ready");
+      expect(await commandOutput(created.session, "accept-read-after-start", [
+        "/bin/cat", "/workspace/checkpoint.txt",
+      ])).toBe("original");
+
+      const interrupted = await created.session.startCommand({
+        operationId: "accept-interrupted-command",
+        argv: ["/bin/sh", "-c", "sleep 60"],
+        timeoutSeconds: 120,
+      });
+      connection!.close();
+      connection = undefined;
+      await daemon.stop();
+
+      daemon = createDaemon({ config, backend: new SmolLocalBackend() });
+      await daemon.start();
+      expect(daemon.recovery?.commands.terminalized).toBeGreaterThanOrEqual(1);
+      expect(daemon.recovery?.reconnect.reconnected).toBeGreaterThanOrEqual(1);
+      ({ control, capabilities } = await open());
+      const restored = await control.restore(created.sessionRef);
+      if (restored.kind !== "session") throw new Error("session ref restored as command");
+      expect(await commandOutput(restored.session, "accept-read-after-restart", [
+        "/bin/cat", "/workspace/checkpoint.txt",
+      ])).toBe("original");
+      expect(daemon.commands.inspect(interrupted.info.commandId)).toMatchObject({
+        state: "interrupted",
+        reasonCode: "daemon-restart",
+      });
+
+      await advanceFence(
+        { journal: daemon.journal, clock: new SystemClock(), mutex: new SessionMutex() },
+        created.info.sessionId,
+      );
+      const stale = await control.restore(created.sessionRef);
+      if (stale.kind !== "session") throw new Error("session ref restored as command");
+      expect((await stale.session.inspect()).state).toBe("ready");
+      await expect(stale.session.stop("accept-stale-stop")).rejects.toSatisfy(
+        (error: unknown) => asSandboxdError(error)?.code === "fenced",
+      );
+
+      daemon.journal.run(
+        `UPDATE sandboxes SET expires_at = ? WHERE session_id = ?`,
+        Date.now() - 1,
+        created.info.sessionId,
+      );
+      connection!.close();
+      connection = undefined;
+      await daemon.stop();
+      daemon = createDaemon({ config, backend: new SmolLocalBackend() });
+      await daemon.start();
+      expect(daemon.recovery?.expired).toBe(1);
+      expect((await daemon.service.inspect(created.info.sessionId)).state).toBe("destroyed");
+
+      ({ control } = await open());
+      const safe = await control.create({ operationId: "accept-safe-create" });
+      await runSuccessful(safe.session, "accept-safe-write", [
+        "/bin/sh", "-c", "printf retained > final.txt",
+      ]);
+      const destroyed = await safe.session.destroy({ operationId: "accept-safe-destroy" });
+      expect(destroyed.finalCheckpoint).toMatchObject({ checkpointId: expect.any(String) });
+      expect(await safe.session.destroy({ operationId: "accept-safe-destroy" })).toEqual(destroyed);
+
+      const discarded = await control.create({ operationId: "accept-discard-create" });
+      expect((await discarded.session.destroy({
+        operationId: "accept-discard-destroy",
+        discardWorkspace: true,
+      })).finalCheckpoint).toEqual({ skipped: "discarded" });
+    } finally {
+      connection?.close();
+      await daemon.stop().catch(() => undefined);
+      rmSync(archiveDir, { recursive: true, force: true });
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
+  }, 900_000);
+});
+
+async function readCommandEvents(stream: ReadableStream<CommandEvent>): Promise<CommandEvent[]> {
+  const events: CommandEvent[] = [];
+  for await (const event of stream) events.push(event);
+  return events;
+}
+
+function commandText(events: readonly CommandEvent[], kind: "stdout" | "stderr"): string {
+  return events
+    .filter((event) => event.kind === kind)
+    .map((event) => new TextDecoder().decode((event as { data: Uint8Array }).data))
+    .join("");
+}
+
+async function runSuccessful(session: ClientSession, operationId: string, argv: string[]): Promise<void> {
+  const command = await session.startCommand({ operationId, argv });
+  expect((await command.command.wait()).state).toBe("succeeded");
+}
+
+async function commandOutput(session: ClientSession, operationId: string, argv: string[]): Promise<string> {
+  const command = await session.startCommand({ operationId, argv });
+  expect((await command.command.wait()).state).toBe("succeeded");
+  return commandText(await readCommandEvents(await command.command.events({ after: 0 })), "stdout");
 }
 
 describe.runIf(enabled && image !== undefined)(
