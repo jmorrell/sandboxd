@@ -201,6 +201,14 @@ describe("terminal truth (§9.3)", () => {
     const created = await h.exec(BUSY_LOOP);
     await h.waitFor(() => h!.outputText(created.commandId).includes("looping"));
 
+    const machine = h.journal.queryOne<{ machine_name: string }>(
+      `SELECT machine_name FROM sandboxes WHERE session_id = ?`,
+      h.sessionId,
+    )!;
+    const statePath = `${h.backend.guestPathPrefix(machine.machine_name)}${jobStatePath(created.commandId)}`;
+    const childPid = parseJobState(readFileSync(statePath)).child?.pid;
+    expect(childPid).toBeGreaterThan(1);
+
     // Kill the process group behind the daemon's back: no cancel was
     // requested, so the daemon knows only that the stream closed.
     h.backend.reapAll();
@@ -208,6 +216,9 @@ describe("terminal truth (§9.3)", () => {
     expect(row.state).toBe("interrupted");
     expect(row.reason_code).toBe("stream-lost");
     expect(row.exit_code).toBeNull();
+    expect(() => process.kill(-(childPid ?? 1), 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
   });
 
   it("succeeds the exec operation independently of the command's exit (§9.3)", async () => {

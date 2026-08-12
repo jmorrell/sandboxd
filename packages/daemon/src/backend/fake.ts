@@ -38,7 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-import { JOB_ROOT } from "../commands/job-runner.js";
+import { JOB_ROOT, parseJobState } from "../commands/job-runner.js";
 import { writeFileAtomicSync } from "../journal/db.js";
 import type {
   DiskRecord,
@@ -240,6 +240,7 @@ export class FakeBackend implements SandboxBackend {
   readonly #failures: FakeBackendFailures;
   #holdStreams = false;
   readonly #spawned = new Set<number>();
+  readonly #managedProcessGroups = new Set<number>();
   readonly #heldReleases = new Set<() => void>();
   readonly #heldJobStates = new Map<string, Uint8Array>();
 
@@ -496,15 +497,28 @@ export class FakeBackend implements SandboxBackend {
     }
     const settled = await stream.settled;
     exitCode ??= settled.exitCode;
-    return {
+    const result = {
       exitCode: exitCode ?? 255,
       stdout: joinBytes(stdout),
       stderr: joinBytes(stderr),
     };
+    if (argv[3] === "sandboxd-job-launch" && result.exitCode === 0) {
+      const statePath = argv[7];
+      if (statePath !== undefined) {
+        try {
+          const state = parseJobState(readFileSync(statePath));
+          if (state.state === "running") this.#managedProcessGroups.add(state.child.pid);
+        } catch {
+          // CommandService will reject the same missing or malformed state.
+        }
+      }
+    }
+    return result;
   }
 
   /**
-   * SIGKILL every process group this backend has ever spawned.
+   * SIGKILL every process group this backend has spawned, including the
+   * command groups created by the durable job runner.
    *
    * Test hygiene, not a spec behaviour: the fake's "guest" processes are real
    * host processes in real process groups (that is the point — §9.4's
@@ -512,7 +526,8 @@ export class FakeBackend implements SandboxBackend {
    * one is looping would leak it. Never called by daemon code.
    */
   reapAll(): void {
-    for (const pid of this.#spawned) {
+    const processGroups = new Set([...this.#spawned, ...this.#managedProcessGroups]);
+    for (const pid of processGroups) {
       try {
         process.kill(-pid, "SIGKILL");
       } catch {
@@ -520,6 +535,7 @@ export class FakeBackend implements SandboxBackend {
       }
     }
     this.#spawned.clear();
+    this.#managedProcessGroups.clear();
   }
 
   // ---- inspection hooks (§5) ---------------------------------------------
