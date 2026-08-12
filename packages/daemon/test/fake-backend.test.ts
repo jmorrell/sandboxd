@@ -10,6 +10,7 @@ import { FakeBackend, FakeBackendError, FakeHost } from "../src/backend/fake.js"
 import type { MachineSpec } from "../src/backend/types.js";
 import { TestClock } from "../src/clock.js";
 import { DeadlineExceededError, withDeadline } from "../src/deadline.js";
+import { defineBackendConformance } from "./backend-conformance.js";
 
 const hosts: FakeHost[] = [];
 
@@ -35,6 +36,11 @@ function spec(machineName: string, overrides: Partial<MachineSpec> = {}): Machin
     ...overrides,
   };
 }
+
+defineBackendConformance("FakeBackend", (machineName) => ({
+  backend: new FakeBackend({ host: newHost() }),
+  spec: spec(`sbx-conformance-${machineName}`),
+}));
 
 describe("FakeBackend identity", () => {
   it("reports a backend id and version (§6.4)", () => {
@@ -74,32 +80,6 @@ describe("machine lifecycle", () => {
     expect(await backend.connectMachine("sbx-nope")).toBeNull();
   });
 
-  it("stop retains the disk; connect restarts from it (F1)", async () => {
-    const backend = new FakeBackend({ host: newHost() });
-    const handle = await backend.createMachine(spec("sbx-a"));
-
-    await handle.stop();
-    expect(await backend.probeMachine("sbx-a")).toBe("stopped");
-    expect(await backend.listDisks()).toHaveLength(1);
-
-    const reconnected = await backend.connectMachine("sbx-a");
-    expect(reconnected).not.toBeNull();
-    expect(await backend.probeMachine("sbx-a")).toBe("running");
-  });
-
-  it("reads and writes guest files across stop/connect", async () => {
-    const backend = new FakeBackend({ host: newHost() });
-    const handle = await backend.createMachine(spec("sbx-a"));
-    await handle.writeFile("/run/sbx/archive.tar", new TextEncoder().encode("archive"));
-    expect(new TextDecoder().decode(await handle.readFile("/run/sbx/archive.tar"))).toBe("archive");
-
-    await handle.stop();
-    const reconnected = await backend.connectMachine("sbx-a");
-    expect(new TextDecoder().decode(await reconnected!.readFile("/run/sbx/archive.tar"))).toBe(
-      "archive",
-    );
-  });
-
   it("does not let guest file I/O escape the machine root", async () => {
     const backend = new FakeBackend({ host: newHost() });
     const handle = await backend.createMachine(spec("sbx-a"));
@@ -117,19 +97,6 @@ describe("machine lifecycle", () => {
     await handle.stop();
     backend.machineHandle("sbx-a");
     expect(await backend.probeMachine("sbx-a")).toBe("stopped");
-  });
-
-  it("delete removes the machine and its disk, and is idempotent (§8.5)", async () => {
-    const backend = new FakeBackend({ host: newHost() });
-    const handle = await backend.createMachine(spec("sbx-a"));
-    await handle.deleteMachine();
-
-    expect(await backend.probeMachine("sbx-a")).toBe("missing");
-    expect(await backend.listMachines()).toEqual([]);
-    expect(await backend.listDisks()).toEqual([]);
-
-    await expect(handle.deleteMachine()).resolves.toBeUndefined();
-    await expect(backend.machineHandle("sbx-never-existed").deleteMachine()).resolves.toBeUndefined();
   });
 
   it("refuses a duplicate machine name (§7 uniqueness)", async () => {

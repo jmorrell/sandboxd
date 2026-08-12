@@ -28,6 +28,7 @@ import { SystemClock } from "../../packages/daemon/src/clock.js";
 import { advanceFence } from "../../packages/daemon/src/refs/permissions.js";
 import { SessionMutex } from "../../packages/daemon/src/sessions/mutex.js";
 import { validateWorkspaceArchive } from "../../packages/daemon/src/workspaces/archive-validation.js";
+import { defineBackendConformance } from "../../packages/daemon/test/backend-conformance.js";
 
 const enabled = process.env["SANDBOXD_IT"] === "1";
 const image = process.env["SANDBOXD_MACHINE_IMAGE"];
@@ -57,9 +58,15 @@ async function collect(stream: Awaited<ReturnType<SmolLocalBackend["execStream"]
 }
 
 describe.runIf(enabled && image !== undefined)("SmolLocalBackend real target", () => {
-  it("creates, executes, stops, reconnects, and deletes a persistent machine", async () => {
+  const conformanceBackend = new SmolLocalBackend();
+  defineBackendConformance("SmolLocalBackend", (suffix) => ({
+    backend: conformanceBackend,
+    spec: spec(`conformance-${suffix}`),
+  }));
+
+  it("streams stdout, stderr, and exit events", async () => {
     const backend = new SmolLocalBackend();
-    const machine = spec("lifecycle");
+    const machine = spec("stream");
     try {
       const handle = await backend.createMachine(machine);
       const events = await collect(
@@ -71,18 +78,6 @@ describe.runIf(enabled && image !== undefined)("SmolLocalBackend real target", (
       expect(events.some((event) => event.kind === "stdout")).toBe(true);
       expect(events.some((event) => event.kind === "stderr")).toBe(true);
       expect(events.at(-1)).toMatchObject({ kind: "exit", exitCode: 0 });
-
-      await handle.writeFile("/workspace/backend-io", new TextEncoder().encode("persistent"));
-      expect(new TextDecoder().decode(await handle.readFile("/workspace/backend-io"))).toBe(
-        "persistent",
-      );
-
-      await handle.stop();
-      const reconnected = await backend.connectMachine(machine.machineName);
-      expect(reconnected).not.toBeNull();
-      expect(new TextDecoder().decode(await reconnected!.readFile("/workspace/backend-io"))).toBe(
-        "persistent",
-      );
     } finally {
       await backend.machineHandle(machine.machineName).deleteMachine();
     }
