@@ -9,13 +9,20 @@
     "packages/*"
   ],
   "scripts": {
+    "check": "npm run lint && npm run typecheck && npm test",
+    "lint": "oxlint --config oxlint.config.ts packages test vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "SANDBOXD_IT=1 vitest run --project integration",
     "typecheck": "tsc --build && tsc -p tsconfig.tests.json"
   },
   "devDependencies": {
+    "@oxlint/plugins": "1.78.0",
+    "@stryker-mutator/core": "9.6.1",
+    "@stryker-mutator/typescript-checker": "9.6.1",
+    "@stryker-mutator/vitest-runner": "9.6.1",
     "@types/node": "^26.2.0",
+    "oxlint": "1.78.0",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10"
   }
