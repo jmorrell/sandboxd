@@ -39,6 +39,7 @@ import {
   checkpointSessionDir,
   checkpointTempPath,
 } from "../checkpoints/paths.js";
+import { SANDBOXD_ATTRIBUTES, definedAttributes, setMainSpanAttributes } from "../telemetry/index.js";
 
 const WORKSPACE_ROOT = "/workspace";
 const GENERATION_ROOT = "/workspace/.sandboxd/workspaces";
@@ -451,6 +452,10 @@ export class WorkspaceService {
         internalReason: "archive-expanded-size-mismatch",
       });
     }
+    setMainSpanAttributes(definedAttributes([
+      [SANDBOXD_ATTRIBUTES.workspaceCompressedBytes, parsed.data.compressedSizeBytes],
+      [SANDBOXD_ATTRIBUTES.workspaceBytes, summary.expandedBytes],
+    ]));
 
     let machineName = "";
     let nextGeneration = 0;
@@ -467,6 +472,11 @@ export class WorkspaceService {
         assertAdmissible(row.state, "put-workspace");
         machineName = row.machine_name;
         nextGeneration = row.workspace_generation + 1;
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.sandboxStateBefore, row.state],
+          [SANDBOXD_ATTRIBUTES.sandboxState, "importing"],
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition, `${row.state}->importing`],
+        ]));
         ctx.db.prepare(`UPDATE sandboxes SET state = 'importing' WHERE session_id = ?`).run(context.sessionId);
       },
       effect: async () => {
@@ -483,11 +493,19 @@ export class WorkspaceService {
       resolve: (ctx) => {
         ctx.db.prepare(`UPDATE sandboxes SET state = 'ready', workspace_generation = ? WHERE session_id = ?`)
           .run(nextGeneration, context.sessionId);
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.sandboxStateAfter, "ready"],
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition, "importing->ready"],
+        ]));
         const revision = WorkspaceRevisionSchema.parse({
           generation: nextGeneration,
           sizeBytes: summary.expandedBytes,
           activatedAt: ctx.now,
         });
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.workspaceGeneration, nextGeneration],
+          [SANDBOXD_ATTRIBUTES.workspaceBytes, summary.expandedBytes],
+        ]));
         return { record: asJson(revision), value: revision };
       },
       compensate: (ctx) => {
@@ -507,6 +525,10 @@ export class WorkspaceService {
       }
       assertAdmissible(row.state, "checkpoint-workspace");
       const archive = await this.#exportArchive(row.machine_name);
+      setMainSpanAttributes(definedAttributes([
+        [SANDBOXD_ATTRIBUTES.workspaceCompressedBytes, archive.byteLength],
+        [SANDBOXD_ATTRIBUTES.workspaceGeneration, row.workspace_generation],
+      ]));
       return new ReadableStream<Uint8Array>({
         start(controller) { controller.enqueue(archive); controller.close(); },
       });
@@ -534,11 +556,17 @@ export class WorkspaceService {
         this.#assertQuiescent(context.sessionId);
         machineName = row.machine_name;
         id = checkpointId();
+        setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.checkpointId]: id });
         usedBytes = (ctx.db.prepare(
           `SELECT COALESCE(sum(size_bytes), 0) AS bytes FROM checkpoints
             WHERE session_id = ? AND state IN ('staging', 'committed')`,
         ).get(context.sessionId) as { bytes: number }).bytes;
         const retainedUntil = ctx.now + this.#retentionDays * 86_400_000;
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.sandboxStateBefore, row.state],
+          [SANDBOXD_ATTRIBUTES.sandboxState, "checkpointing"],
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition, `${row.state}->checkpointing`],
+        ]));
         ctx.db.prepare(
           `INSERT INTO checkpoints (checkpoint_id, session_id, operation_id, content_digest,
                                     size_bytes, state, created_at, retained_until)
@@ -571,6 +599,18 @@ export class WorkspaceService {
             WHERE checkpoint_id = ?`,
         ).run(String(ctx.record["digest"]), Number(ctx.record["sizeBytes"]), id);
         ctx.db.prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`).run(context.sessionId);
+        setMainSpanAttributes({
+          [SANDBOXD_ATTRIBUTES.sandboxStateAfter]: "ready",
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition]: "checkpointing->ready",
+        });
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.checkpointId, id],
+          [SANDBOXD_ATTRIBUTES.checkpointBytes, Number(ctx.record["sizeBytes"])],
+          [SANDBOXD_ATTRIBUTES.checkpointState, "committed"],
+          [SANDBOXD_ATTRIBUTES.checkpointRetainedUntil, Number((ctx.db.prepare(
+            `SELECT retained_until FROM checkpoints WHERE checkpoint_id = ?`,
+          ).get(id) as { retained_until: number }).retained_until)],
+        ]));
         const rawRow = ctx.db.prepare(`SELECT * FROM checkpoints WHERE checkpoint_id = ?`).get(id);
         if (rawRow === undefined) throw new Error("checkpoint row disappeared during resolution");
         const row: CheckpointRow = {
@@ -596,6 +636,12 @@ export class WorkspaceService {
       compensate: (ctx) => {
         ctx.db.prepare(`UPDATE checkpoints SET state = 'failed' WHERE checkpoint_id = ?`).run(id);
         ctx.db.prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`).run(context.sessionId);
+        setMainSpanAttributes({
+          [SANDBOXD_ATTRIBUTES.checkpointId]: id,
+          [SANDBOXD_ATTRIBUTES.checkpointState]: "failed",
+          [SANDBOXD_ATTRIBUTES.sandboxStateAfter]: "ready",
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition]: "checkpointing->ready",
+        });
       },
       materialize: (record) => WorkspaceCheckpointSchema.parse(record),
     });
@@ -633,7 +679,13 @@ export class WorkspaceService {
         machineName = sandbox.machine_name;
         nextGeneration = sandbox.workspace_generation + 1;
         checkpointDigest = row.content_digest;
+        setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.checkpointId]: checkpoint });
         checkpointPath = checkpointFilePath(this.#stateRoot(), context.sessionId, checkpoint);
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.sandboxStateBefore, sandbox.state],
+          [SANDBOXD_ATTRIBUTES.sandboxState, "importing"],
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition, `${sandbox.state}->importing`],
+        ]));
         ctx.db.prepare(`UPDATE sandboxes SET state = 'importing' WHERE session_id = ?`).run(context.sessionId);
       },
       effect: async () => {
@@ -657,15 +709,29 @@ export class WorkspaceService {
       resolve: (ctx) => {
         ctx.db.prepare(`UPDATE sandboxes SET state = 'ready', workspace_generation = ? WHERE session_id = ?`)
           .run(nextGeneration, context.sessionId);
+        setMainSpanAttributes({
+          [SANDBOXD_ATTRIBUTES.sandboxStateAfter]: "ready",
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition]: "importing->ready",
+        });
         const revision = WorkspaceRevisionSchema.parse({
           generation: nextGeneration,
           sizeBytes: ctx.record.sizeBytes,
           activatedAt: ctx.now,
         });
+        setMainSpanAttributes(definedAttributes([
+          [SANDBOXD_ATTRIBUTES.checkpointId, checkpoint],
+          [SANDBOXD_ATTRIBUTES.workspaceGeneration, nextGeneration],
+          [SANDBOXD_ATTRIBUTES.workspaceBytes, Number(ctx.record["sizeBytes"])],
+        ]));
         return { record: asJson(revision), value: revision };
       },
       compensate: (ctx) => {
         ctx.db.prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`).run(context.sessionId);
+        setMainSpanAttributes({
+          [SANDBOXD_ATTRIBUTES.checkpointId]: checkpoint,
+          [SANDBOXD_ATTRIBUTES.sandboxStateAfter]: "ready",
+          [SANDBOXD_ATTRIBUTES.sandboxStateTransition]: "importing->ready",
+        });
       },
       materialize: (record) => WorkspaceRevisionSchema.parse(record),
     });
@@ -722,6 +788,11 @@ export class WorkspaceService {
                                 size_bytes, state, created_at, retained_until)
             VALUES (?, ?, ?, ?, ?, 'staging', ?, ?)`,
     ).run(id, sessionId, operationId, digest, archive.byteLength, now, now + this.#retentionDays * 86_400_000));
+    setMainSpanAttributes(definedAttributes([
+      [SANDBOXD_ATTRIBUTES.checkpointId, id],
+      [SANDBOXD_ATTRIBUTES.checkpointBytes, archive.byteLength],
+      [SANDBOXD_ATTRIBUTES.checkpointState, "committed"],
+    ]));
     const stateRoot = this.#stateRoot();
     const directory = checkpointSessionDir(stateRoot, sessionId);
     mkdirSync(directory, { recursive: true, mode: 0o700 });

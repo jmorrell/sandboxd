@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { MAINTENANCE_INTERVAL_MS, MaintenanceLoop } from "../src/maintenance.js";
 import { Reconciler } from "../src/recovery/reconcile.js";
+import type { ReconcileReport } from "../src/recovery/reconcile.js";
 import { createLifecycleHarness, createRequest } from "./lifecycle-harness.js";
 
 describe("runtime expiry and GC maintenance", () => {
@@ -28,7 +29,7 @@ describe("runtime expiry and GC maintenance", () => {
       expire: (sessionId) => h.service.expire(sessionId),
       collectGarbage: async () => {
         gcRuns += 1;
-        await reconciler.garbageCollect();
+        return reconciler.garbageCollect();
       },
     });
     loop.start();
@@ -56,6 +57,7 @@ describe("runtime expiry and GC maintenance", () => {
       },
       collectGarbage: async () => {
         gcRuns += 1;
+        return emptyGcReport();
       },
     });
     await h.service.create("owner-dev", createRequest("create-overdue", { ttlSeconds: 60 }));
@@ -71,6 +73,23 @@ describe("runtime expiry and GC maintenance", () => {
     await loop.stop();
   });
 });
+
+function emptyGcReport(): ReconcileReport["gc"] {
+  return {
+    portsReleased: 0,
+    machinesDeleted: 0,
+    machinesUndeletable: 0,
+    refsRevoked: 0,
+    checkpointsDeleted: 0,
+    sandboxesPruned: 0,
+    commandsPruned: 0,
+    operationsArchived: 0,
+    ledgerPruned: 0,
+    checkpointBytesDeleted: 0,
+    spoolBytesPruned: 0,
+    reclaimedBytes: 0,
+  };
+}
 
 async function eventually(predicate: () => boolean | Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {

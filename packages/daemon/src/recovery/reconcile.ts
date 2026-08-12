@@ -47,6 +47,7 @@ import { repairWorkspaceGeneration } from "../workspaces/service.js";
 import type { Clock } from "../clock.js";
 import type { DaemonConfig } from "../config.js";
 import { DeadlineExceededError, withDeadline } from "../deadline.js";
+import { isSandboxdException } from "../errors.js";
 import type { FaultInjector } from "../faults.js";
 import { NoopFaultInjector } from "../faults.js";
 import type { Journal } from "../journal/db.js";
@@ -96,6 +97,9 @@ export interface ReconcileReport {
     commandsPruned: number;
     operationsArchived: number;
     ledgerPruned: number;
+    checkpointBytesDeleted: number;
+    spoolBytesPruned: number;
+    reclaimedBytes: number;
   };
 }
 
@@ -126,6 +130,9 @@ function emptyReport(): ReconcileReport {
       commandsPruned: 0,
       operationsArchived: 0,
       ledgerPruned: 0,
+      checkpointBytesDeleted: 0,
+      spoolBytesPruned: 0,
+      reclaimedBytes: 0,
     },
   };
 }
@@ -224,27 +231,34 @@ export class Reconciler {
       },
     }, async (span) => {
       const report = emptyReport();
+      let phase = "integrity";
     this.#journal.withTx((db) => {
       appendEvent(db, { sessionId: null, kind: "recovery-started", now: this.#clock.now() });
     });
 
-    this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass1);
-    this.#passIntegrity(report);
+    try {
+      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass1);
+      this.#passIntegrity(report);
 
-    this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass2);
-    this.#passCommands(report);
+      phase = "commands";
+      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass2);
+      this.#passCommands(report);
 
-    this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass3);
-    await this.#passTransitional(report);
+      phase = "transitional";
+      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass3);
+      await this.#passTransitional(report);
 
-    this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass4);
-    await this.#passExpiry(report);
+      phase = "expiry";
+      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass4);
+      await this.#passExpiry(report);
 
-    this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass5);
-    await this.#passReconnect(report);
+      phase = "reconnect";
+      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass5);
+      await this.#passReconnect(report);
 
-    this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass6);
-    await this.#passGc(report);
+      phase = "gc";
+      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass6);
+      await this.#passGc(report);
 
     this.#journal.withTx((db) => {
       appendEvent(db, {
@@ -260,8 +274,26 @@ export class Reconciler {
       });
     });
 
-      span.setAttributes(recoveryAttributes(report));
+      span.setAttributes({ ...recoveryAttributes(report), [SANDBOXD_ATTRIBUTES.recoveryOutcome]: "succeeded" });
       return report;
+    } catch (error) {
+      const attrs = {
+        ...recoveryAttributes(report),
+        [SANDBOXD_ATTRIBUTES.recoveryFailurePhase]: phase,
+        [SANDBOXD_ATTRIBUTES.recoveryOutcome]: "failed",
+      };
+      span.setAttributes(attrs);
+      if (isSandboxdException(error)) {
+        span.setAttributes({
+          [SANDBOXD_ATTRIBUTES.errorCode]: error.wire.code,
+          [SANDBOXD_ATTRIBUTES.errorRetryable]: error.wire.retryable,
+        });
+        if (error.internalReason !== undefined) {
+          span.setAttribute(SANDBOXD_ATTRIBUTES.errorReason, error.internalReason);
+        }
+      }
+      throw error;
+    }
     });
   }
 
@@ -876,6 +908,7 @@ export class Reconciler {
     });
     report.gc.operationsArchived = pruned.archived;
     report.gc.ledgerPruned = pruned.ledgerPruned;
+    report.gc.reclaimedBytes += pruned.freedBytes;
   }
 
   /** §13: checkpoints kept `retentionDays`, then mark → unlink → finalize. */
@@ -919,6 +952,8 @@ export class Reconciler {
         });
       });
       this.#journal.prune.notePrunedBytes(row.size_bytes ?? 0);
+      report.gc.checkpointBytesDeleted += row.size_bytes ?? 0;
+      report.gc.reclaimedBytes += row.size_bytes ?? 0;
       report.gc.checkpointsDeleted += 1;
     }
   }
@@ -968,6 +1003,8 @@ export class Reconciler {
     });
 
     this.#journal.prune.notePrunedBytes(spoolBytes);
+    report.gc.spoolBytesPruned += spoolBytes;
+    report.gc.reclaimedBytes += spoolBytes;
     report.gc.sandboxesPruned = rows.length;
     report.gc.commandsPruned = commandsPruned;
   }
@@ -1022,6 +1059,15 @@ function recoveryAttributes(report: ReconcileReport) {
     "sandboxd.recovery.commands_terminalized": report.commands.terminalized,
     "sandboxd.recovery.operations_succeeded": report.commands.operationsSucceeded,
     "sandboxd.recovery.operations_unknown": report.commands.operationsUnknown,
+    "sandboxd.recovery.created": report.transitional.created,
+    "sandboxd.recovery.create_failed": report.transitional.createFailed,
+    "sandboxd.recovery.started": report.transitional.started,
+    "sandboxd.recovery.start_abandoned": report.transitional.startAbandoned,
+    "sandboxd.recovery.stopped": report.transitional.stopped,
+    "sandboxd.recovery.stop_abandoned": report.transitional.stopAbandoned,
+    "sandboxd.recovery.transfers_unknown": report.transitional.transfersUnknown,
+    "sandboxd.recovery.destroyed": report.transitional.destroyed,
+    "sandboxd.recovery.destroy_parked": report.transitional.destroyParked,
     "sandboxd.recovery.expired": report.expired,
     "sandboxd.recovery.reconnected": report.reconnect.reconnected,
     "sandboxd.recovery.reconnect_failed": report.reconnect.failed,
@@ -1031,6 +1077,10 @@ function recoveryAttributes(report: ReconcileReport) {
     "sandboxd.recovery.sandboxes_pruned": report.gc.sandboxesPruned,
     "sandboxd.recovery.commands_pruned": report.gc.commandsPruned,
     "sandboxd.recovery.operations_archived": report.gc.operationsArchived,
+    "sandboxd.recovery.ports_released": report.gc.portsReleased,
+    "sandboxd.recovery.checkpoint_bytes_deleted": report.gc.checkpointBytesDeleted,
+    "sandboxd.recovery.spool_bytes_pruned": report.gc.spoolBytesPruned,
+    [SANDBOXD_ATTRIBUTES.recoveryReclaimedBytes]: report.gc.reclaimedBytes,
   };
 }
 

@@ -76,6 +76,7 @@ import type { SandboxRow } from "./rows.js";
 import { loadSandboxRow, requireSandboxRow, toSandboxInfo } from "./rows.js";
 import { assertAdmissible } from "./state-machine.js";
 import { initializeWorkspaceLayout } from "../workspaces/service.js";
+import { SANDBOXD_ATTRIBUTES, definedAttributes, setMainSpanAttributes } from "../telemetry/index.js";
 
 // --------------------------------------------------------------------------
 // Public request/response shapes
@@ -191,6 +192,15 @@ function parseWith<T>(schema: ZodType<T>, value: CreateSandboxRequest, internalR
 /** Round-trip through JSON so a wire object satisfies the journal's value model. */
 function asJson<T>(value: T): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject;
+}
+
+function recordStateTransition(before: SandboxState | undefined, after: SandboxState): void {
+  setMainSpanAttributes(definedAttributes([
+    [SANDBOXD_ATTRIBUTES.sandboxState, after],
+    [SANDBOXD_ATTRIBUTES.sandboxStateBefore, before],
+    [SANDBOXD_ATTRIBUTES.sandboxStateAfter, after],
+    [SANDBOXD_ATTRIBUTES.sandboxStateTransition, before === undefined ? undefined : `${before}->${after}`],
+  ]));
 }
 
 /** What `create` persists to `operations.result_json` (never the ref string). */
@@ -309,6 +319,12 @@ export class SandboxService {
     const req = parseWith(CreateSandboxRequestSchema, request, "create-request-invalid");
     const ttlSeconds = req.ttlSeconds ?? this.#config.ttlSecondsDefault;
     const wantsPreview = (req.exposePorts ?? []).length > 0;
+    setMainSpanAttributes(definedAttributes([
+      [SANDBOXD_ATTRIBUTES.sandboxRequestedCpus, this.#config.resourceAllocation.cpus],
+      [SANDBOXD_ATTRIBUTES.sandboxRequestedMemoryMb, this.#config.resourceAllocation.memoryMb],
+      [SANDBOXD_ATTRIBUTES.sandboxRequestedStorageGb, this.#config.resourceAllocation.storageGb],
+      [SANDBOXD_ATTRIBUTES.sandboxRequestedGuestPorts, (req.exposePorts ?? []).map((port) => port.guest).join(",")],
+    ]));
 
     // Assigned inside the admit transaction; read by effect/resolve/compensate,
     // all of which run in the same `runOperation` call.
@@ -375,6 +391,7 @@ export class SandboxService {
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`)
           .run(sessionId);
+        recordStateTransition("creating", "ready");
         appendEvent(ctx.db, {
           sessionId,
           kind: "sandbox-created",
@@ -420,6 +437,7 @@ export class SandboxService {
               WHERE session_id = ?`,
           )
           .run(ctx.error.wire.code, sessionId);
+        recordStateTransition("creating", "failed");
         appendEvent(ctx.db, {
           sessionId,
           kind: "sandbox-create-failed",
@@ -576,6 +594,7 @@ export class SandboxService {
 
   async stop(request: LifecycleRequest): Promise<SandboxInfo> {
     let machineName = "";
+    let previousState: SandboxState = "ready";
 
     const outcome = await runOperation<JsonObject, SandboxInfo>(this.#env, {
       ownerId: request.ownerId,
@@ -587,6 +606,7 @@ export class SandboxService {
       admit: (ctx) => {
         const row = requireSandboxRow(ctx.db, request.sessionId);
         assertAdmissible(row.state, "stop");
+        previousState = row.state;
         machineName = row.machine_name;
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'stopping' WHERE session_id = ?`)
@@ -611,6 +631,7 @@ export class SandboxService {
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'stopped' WHERE session_id = ?`)
           .run(request.sessionId);
+        recordStateTransition(previousState, "stopped");
         appendEvent(ctx.db, { sessionId: request.sessionId, kind: "sandbox-stopped", now: ctx.now });
         const info = toSandboxInfo(requireSandboxRow(ctx.db, request.sessionId));
         return { record: asJson(info), value: info };
@@ -621,6 +642,7 @@ export class SandboxService {
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`)
           .run(request.sessionId);
+        recordStateTransition("stopping", "ready");
       },
       materialize: (record) => SandboxInfoSchema.parse(record),
     });
@@ -630,6 +652,7 @@ export class SandboxService {
 
   async start(request: LifecycleRequest): Promise<SandboxInfo> {
     let machineName = "";
+    let previousState: SandboxState = "stopped";
 
     const outcome = await runOperation<JsonObject, SandboxInfo>(this.#env, {
       ownerId: request.ownerId,
@@ -641,6 +664,7 @@ export class SandboxService {
       admit: (ctx) => {
         const row = requireSandboxRow(ctx.db, request.sessionId);
         assertAdmissible(row.state, "start");
+        previousState = row.state;
         machineName = row.machine_name;
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'starting' WHERE session_id = ?`)
@@ -661,6 +685,7 @@ export class SandboxService {
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`)
           .run(request.sessionId);
+        recordStateTransition(previousState, "ready");
         appendEvent(ctx.db, { sessionId: request.sessionId, kind: "sandbox-started", now: ctx.now });
         const info = toSandboxInfo(requireSandboxRow(ctx.db, request.sessionId));
         return { record: asJson(info), value: info };
@@ -671,6 +696,7 @@ export class SandboxService {
         ctx.db
           .prepare(`UPDATE sandboxes SET state = 'stopped' WHERE session_id = ?`)
           .run(request.sessionId);
+        recordStateTransition("starting", "stopped");
       },
       materialize: (record) => SandboxInfoSchema.parse(record),
     });
@@ -756,6 +782,7 @@ export class SandboxService {
               WHERE session_id = ?`,
           )
           .run(ctx.now, request.sessionId);
+        recordStateTransition(previousState, "destroyed");
         // §8.6 [rev-1]: `revoked_at` is "set only when the sandbox reaches
         // `destroyed` ...". Not at `destroying` — that window is closed by
         // `assertAdmissible`, so a replay of this same destroy still resolves.
@@ -795,6 +822,7 @@ export class SandboxService {
         ctx.db
           .prepare(`UPDATE sandboxes SET state = ? WHERE session_id = ?`)
           .run(previousState, request.sessionId);
+        recordStateTransition("destroying", previousState);
         appendEvent(ctx.db, {
           sessionId: request.sessionId,
           kind: "sandbox-failed",
