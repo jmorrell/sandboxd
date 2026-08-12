@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { ROOT_CONTEXT, SpanKind, trace } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanKind, context, createContextKey, trace } from "@opentelemetry/api";
 import type { Context, Span } from "@opentelemetry/api";
 
 import {
@@ -10,6 +10,7 @@ import {
 } from "./attributes.js";
 
 const tracer = trace.getTracer(INSTRUMENTATION_NAME, SERVICE_VERSION);
+const RPC_SESSION_SPAN_KEY = createContextKey("sandboxd-rpc-session-span");
 
 /** One bounded RPC client session, from WebSocket acceptance through close. */
 export class RpcSessionTelemetry {
@@ -27,7 +28,10 @@ export class RpcSessionTelemetry {
         "sandboxd.rpc.transport": transport,
       },
     }, ROOT_CONTEXT);
-    this.context = trace.setSpan(ROOT_CONTEXT, this.#span);
+    this.context = trace.setSpan(
+      ROOT_CONTEXT.setValue(RPC_SESSION_SPAN_KEY, this.#span),
+      this.#span,
+    );
   }
 
   end(options: { inFlight: number; peak: number; rejected: number }): void {
@@ -40,4 +44,12 @@ export class RpcSessionTelemetry {
     });
     this.#span.end();
   }
+}
+
+/** The connection root carried through child RPC contexts, if one exists. */
+export function activeRpcSessionContext(): Context | undefined {
+  const value = context.active().getValue(RPC_SESSION_SPAN_KEY);
+  return value instanceof Object && "spanContext" in value
+    ? trace.setSpan(ROOT_CONTEXT, value as Span)
+    : undefined;
 }

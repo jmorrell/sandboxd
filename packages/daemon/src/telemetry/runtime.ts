@@ -21,6 +21,7 @@ import {
   SERVICE_VERSION,
   TELEMETRY_SCHEMA_VERSION,
 } from "./attributes.js";
+import { registerRuntimeMetrics } from "./runtime-metrics.js";
 export interface TelemetryRuntimeOptions {
   readonly backendName: string;
   readonly backendVersion: string;
@@ -70,6 +71,7 @@ export function startTelemetryFromEnvironment(
     configuration.metricReaders = [new PeriodicExportingMetricReader({
       exporter: new OTLPMetricExporter(),
       cardinalityLimits: { default: 200 },
+      exportIntervalMillis: metricExportInterval(environment),
     })];
   }
   if (environment["OTEL_LOGS_EXPORTER"] === "otlp") {
@@ -80,10 +82,20 @@ export function startTelemetryFromEnvironment(
 
   const sdk = new NodeSDK(configuration);
   sdk.start();
+  registerRuntimeMetrics();
   return {
     enabled: true,
     shutdown: () => boundedShutdown(() => sdk.shutdown(), 5_000),
   };
+}
+
+function metricExportInterval(environment: NodeJS.ProcessEnv): number {
+  const raw = environment["OTEL_METRIC_EXPORT_INTERVAL"];
+  if (raw === undefined || !/^\d+$/u.test(raw)) return 60_000;
+  const milliseconds = Number(raw);
+  return Number.isSafeInteger(milliseconds) && milliseconds >= 100
+    ? milliseconds
+    : 60_000;
 }
 
 async function boundedShutdown(shutdown: () => Promise<void>, timeoutMs: number): Promise<void> {

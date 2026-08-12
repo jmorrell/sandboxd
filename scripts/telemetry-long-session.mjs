@@ -14,7 +14,8 @@ process.env["SANDBOXD_OTEL_ENABLED"] ??= "1";
 process.env["OTEL_EXPORTER_OTLP_ENDPOINT"] ??= "http://localhost:4318";
 process.env["OTEL_EXPORTER_OTLP_PROTOCOL"] ??= "http/protobuf";
 process.env["OTEL_TRACES_EXPORTER"] ??= "otlp";
-process.env["OTEL_METRICS_EXPORTER"] ??= "none";
+process.env["OTEL_METRICS_EXPORTER"] ??= "otlp";
+process.env["OTEL_METRIC_EXPORT_INTERVAL"] ??= "1000";
 process.env["OTEL_LOGS_EXPORTER"] ??= "none";
 
 const stateRoot = mkdtempSync(join(tmpdir(), "sandboxd-telemetry-long-"));

@@ -47,9 +47,12 @@ enriches that exact span through a handle stored in OpenTelemetry context even
 if a child span becomes active. Startup and recovery use a separate trace from
 runtime client sessions.
 
-A managed command can outlive the launch RPC. Its lifetime span is linked to
-the launch span instead of remaining its child. Guest commands never inherit
-sandboxd's collector endpoint or trace context implicitly.
+A managed command can outlive the launch RPC. Its lifetime span is a child of
+the RPC client-session root and is linked to the exact `startCommand` span that
+launched it. Without an RPC session it starts a root span. The parent session
+may end before a long command; the command still ends and exports truthfully.
+Guest commands never inherit sandboxd's collector endpoint or trace context
+implicitly.
 
 ## 3. Resource attributes
 

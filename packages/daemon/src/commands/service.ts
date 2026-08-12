@@ -67,6 +67,7 @@ import {
   INSTRUMENTATION_NAME,
   SANDBOXD_ATTRIBUTES,
   SERVICE_VERSION,
+  activeRpcSessionContext,
   linksToMainSpan,
 } from "../telemetry/index.js";
 import type { CommandRow } from "./rows.js";
@@ -324,7 +325,7 @@ export class CommandService implements CommandRuntime {
             "sandboxd.command.timeout_seconds": timeoutSeconds,
           },
           links: linksToMainSpan(),
-        }, ROOT_CONTEXT);
+        }, activeRpcSessionContext() ?? ROOT_CONTEXT);
         // §9.2: "The command journals as `accepted`, then launches".
         ctx.db
           .prepare(
