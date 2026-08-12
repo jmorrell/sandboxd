@@ -38,6 +38,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 
 import type { CommandReasonCode, CommandState, SandboxState } from "@sandboxd/protocol";
 
@@ -57,7 +58,12 @@ import { DAY_MS, pruneOperations } from "../operations/ledger.js";
 import { revokeExpiredRefs, revokeSessionRefs } from "../refs/sturdy-refs.js";
 import type { SandboxRow } from "../sandboxes/rows.js";
 import { TRANSITIONAL_SANDBOX_STATES } from "../sandboxes/state-machine.js";
-import { SANDBOXD_ATTRIBUTES, withWideSpan } from "../telemetry/index.js";
+import {
+  SANDBOXD_ATTRIBUTES,
+  recordRecovery,
+  recordRetention,
+  withWideSpan,
+} from "../telemetry/index.js";
 
 // --------------------------------------------------------------------------
 // Report
@@ -224,6 +230,7 @@ export class Reconciler {
   }
 
   async run(): Promise<ReconcileReport> {
+    const startedAt = performance.now();
     return withWideSpan("sandboxd.recovery", {
       attributes: {
         [SANDBOXD_ATTRIBUTES.backendName]: this.#backend.id,
@@ -232,68 +239,72 @@ export class Reconciler {
     }, async (span) => {
       const report = emptyReport();
       let phase = "integrity";
-    this.#journal.withTx((db) => {
-      appendEvent(db, { sessionId: null, kind: "recovery-started", now: this.#clock.now() });
-    });
-
-    try {
-      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass1);
-      this.#passIntegrity(report);
-
-      phase = "commands";
-      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass2);
-      this.#passCommands(report);
-
-      phase = "transitional";
-      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass3);
-      await this.#passTransitional(report);
-
-      phase = "expiry";
-      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass4);
-      await this.#passExpiry(report);
-
-      phase = "reconnect";
-      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass5);
-      await this.#passReconnect(report);
-
-      phase = "gc";
-      this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass6);
-      await this.#passGc(report);
-
-    this.#journal.withTx((db) => {
-      appendEvent(db, {
-        sessionId: null,
-        kind: "recovery-completed",
-        detail: {
-          checkpointsAdopted: report.integrity.checkpointsAdopted,
-          commandsTerminalized: report.commands.terminalized,
-          expired: report.expired,
-          machinesDeleted: report.gc.machinesDeleted,
-        },
-        now: this.#clock.now(),
+      this.#journal.withTx((db) => {
+        appendEvent(db, { sessionId: null, kind: "recovery-started", now: this.#clock.now() });
       });
-    });
 
-      span.setAttributes({ ...recoveryAttributes(report), [SANDBOXD_ATTRIBUTES.recoveryOutcome]: "succeeded" });
-      return report;
-    } catch (error) {
-      const attrs = {
-        ...recoveryAttributes(report),
-        [SANDBOXD_ATTRIBUTES.recoveryFailurePhase]: phase,
-        [SANDBOXD_ATTRIBUTES.recoveryOutcome]: "failed",
-      };
-      span.setAttributes(attrs);
-      if (isSandboxdException(error)) {
-        span.setAttributes({
-          [SANDBOXD_ATTRIBUTES.errorCode]: error.wire.code,
-          [SANDBOXD_ATTRIBUTES.errorRetryable]: error.wire.retryable,
+      try {
+        this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass1);
+        this.#passIntegrity(report);
+
+        phase = "commands";
+        this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass2);
+        this.#passCommands(report);
+
+        phase = "transitional";
+        this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass3);
+        await this.#passTransitional(report);
+
+        phase = "expiry";
+        this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass4);
+        await this.#passExpiry(report);
+
+        phase = "reconnect";
+        this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass5);
+        await this.#passReconnect(report);
+
+        phase = "gc";
+        this.#faults.crashPoint(RECOVERY_CRASH_POINTS.pass6);
+        await this.#passGc(report);
+
+        this.#journal.withTx((db) => {
+          appendEvent(db, {
+            sessionId: null,
+            kind: "recovery-completed",
+            detail: {
+              checkpointsAdopted: report.integrity.checkpointsAdopted,
+              commandsTerminalized: report.commands.terminalized,
+              expired: report.expired,
+              machinesDeleted: report.gc.machinesDeleted,
+            },
+            now: this.#clock.now(),
+          });
         });
-        if (error.internalReason !== undefined) {
-          span.setAttribute(SANDBOXD_ATTRIBUTES.errorReason, error.internalReason);
+
+        span.setAttributes({
+          ...recoveryAttributes(report),
+          [SANDBOXD_ATTRIBUTES.recoveryOutcome]: "succeeded",
+        });
+        recordRecovery("succeeded", performance.now() - startedAt);
+        return report;
+      } catch (error) {
+        span.setAttributes({
+          ...recoveryAttributes(report),
+          [SANDBOXD_ATTRIBUTES.recoveryFailurePhase]: phase,
+          [SANDBOXD_ATTRIBUTES.recoveryOutcome]: "failed",
+        });
+        if (isSandboxdException(error)) {
+          span.setAttributes({
+            [SANDBOXD_ATTRIBUTES.errorCode]: error.wire.code,
+            [SANDBOXD_ATTRIBUTES.errorRetryable]: error.wire.retryable,
+          });
+          if (error.internalReason !== undefined) {
+            span.setAttribute(SANDBOXD_ATTRIBUTES.errorReason, error.internalReason);
+          }
         }
+        recordRecovery("failed", performance.now() - startedAt, phase);
+        throw error;
       }
-      throw error;
-    }
     });
   }
 
@@ -909,6 +920,9 @@ export class Reconciler {
     report.gc.operationsArchived = pruned.archived;
     report.gc.ledgerPruned = pruned.ledgerPruned;
     report.gc.reclaimedBytes += pruned.freedBytes;
+    recordRetention("operation-ledger", pruned.archived + pruned.ledgerPruned, pruned.freedBytes);
+    recordRetention("checkpoint", report.gc.checkpointsDeleted, report.gc.checkpointBytesDeleted);
+    recordRetention("command-output", report.gc.commandsPruned, report.gc.spoolBytesPruned);
   }
 
   /** §13: checkpoints kept `retentionDays`, then mark → unlink → finalize. */

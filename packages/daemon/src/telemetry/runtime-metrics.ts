@@ -11,6 +11,8 @@ import {
 /** Register callbacks only after NodeSDK has installed its global meter provider. */
 export function registerRuntimeMetrics(): void {
   const meter = metrics.getMeter(INSTRUMENTATION_NAME, SERVICE_VERSION);
+  let previousCpu = process.cpuUsage();
+  let previousCpuObservedAt = process.hrtime.bigint();
 
   meter.createObservableGauge("sandboxd.process.memory.usage", {
     description: "Actual memory currently attributed to the sandboxd process",
@@ -30,6 +32,21 @@ export function registerRuntimeMetrics(): void {
     const cpu = process.cpuUsage();
     result.observe(cpu.user / 1_000_000, { kind: "user" });
     result.observe(cpu.system / 1_000_000, { kind: "system" });
+  });
+
+  meter.createObservableGauge("sandboxd.process.cpu.utilization", {
+    description: "Process CPU consumed since the previous metric observation; may exceed one core",
+    unit: "1",
+  }).addCallback((result) => {
+    const observedAt = process.hrtime.bigint();
+    const elapsedMicroseconds = Number(observedAt - previousCpuObservedAt) / 1_000;
+    const current = process.cpuUsage();
+    if (elapsedMicroseconds > 0) {
+      result.observe((current.user - previousCpu.user) / elapsedMicroseconds, { kind: "user" });
+      result.observe((current.system - previousCpu.system) / elapsedMicroseconds, { kind: "system" });
+    }
+    previousCpu = current;
+    previousCpuObservedAt = observedAt;
   });
 
   meter.createObservableGauge("sandboxd.process.event_loop.utilization", {

@@ -39,7 +39,13 @@ import {
   checkpointSessionDir,
   checkpointTempPath,
 } from "../checkpoints/paths.js";
-import { SANDBOXD_ATTRIBUTES, definedAttributes, setMainSpanAttributes } from "../telemetry/index.js";
+import {
+  SANDBOXD_ATTRIBUTES,
+  definedAttributes,
+  recordCheckpointBytes,
+  recordWorkspaceBytes,
+  setMainSpanAttributes,
+} from "../telemetry/index.js";
 
 const WORKSPACE_ROOT = "/workspace";
 const GENERATION_ROOT = "/workspace/.sandboxd/workspaces";
@@ -514,6 +520,7 @@ export class WorkspaceService {
       materialize: (record) => WorkspaceRevisionSchema.parse(record),
     });
     await this.#cleanupCommittedGeneration(context.sessionId);
+    recordWorkspaceBytes("upload", summary.expandedBytes, parsed.data.compressedSizeBytes);
     return outcome.value;
   }
 
@@ -529,6 +536,7 @@ export class WorkspaceService {
         [SANDBOXD_ATTRIBUTES.workspaceCompressedBytes, archive.byteLength],
         [SANDBOXD_ATTRIBUTES.workspaceGeneration, row.workspace_generation],
       ]));
+      recordWorkspaceBytes("download", undefined, archive.byteLength);
       return new ReadableStream<Uint8Array>({
         start(controller) { controller.enqueue(archive); controller.close(); },
       });
@@ -646,6 +654,7 @@ export class WorkspaceService {
       materialize: (record) => WorkspaceCheckpointSchema.parse(record),
     });
     await this.#cleanupCommittedGeneration(context.sessionId);
+    recordCheckpointBytes("create", outcome.value.sizeBytes);
     return outcome.value;
   }
 
@@ -657,6 +666,7 @@ export class WorkspaceService {
     let machineName = "";
     let nextGeneration = 0;
     let checkpointDigest = "";
+    let checkpointSize = 0;
     let checkpointPath = "";
     const outcome = await runOperation<JsonObject, WorkspaceRevision>(this.#env, {
       ownerId: context.ownerId,
@@ -670,15 +680,19 @@ export class WorkspaceService {
         assertAdmissible(sandbox.state, "restore-checkpoint");
         this.#assertQuiescent(context.sessionId);
         const row = ctx.db.prepare(
-          `SELECT content_digest FROM checkpoints
+          `SELECT content_digest, size_bytes FROM checkpoints
             WHERE checkpoint_id = ? AND session_id = ? AND state = 'committed'`,
-        ).get(checkpoint, context.sessionId) as { content_digest: string } | undefined;
+        ).get(checkpoint, context.sessionId) as {
+          content_digest: string;
+          size_bytes: number;
+        } | undefined;
         if (row === undefined) {
           throw failure(createSandboxdError("invalid-reference"), { internalReason: "checkpoint-unavailable" });
         }
         machineName = sandbox.machine_name;
         nextGeneration = sandbox.workspace_generation + 1;
         checkpointDigest = row.content_digest;
+        checkpointSize = row.size_bytes;
         setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.checkpointId]: checkpoint });
         checkpointPath = checkpointFilePath(this.#stateRoot(), context.sessionId, checkpoint);
         setMainSpanAttributes(definedAttributes([
@@ -736,6 +750,8 @@ export class WorkspaceService {
       materialize: (record) => WorkspaceRevisionSchema.parse(record),
     });
     await this.#cleanupCommittedGeneration(context.sessionId);
+    recordCheckpointBytes("restore", checkpointSize);
+    recordWorkspaceBytes("restore", outcome.value.sizeBytes, checkpointSize);
     return outcome.value;
   }
 
@@ -802,6 +818,7 @@ export class WorkspaceService {
     this.#journal.withTx((db) => db.prepare(
       `UPDATE checkpoints SET state = 'committed' WHERE checkpoint_id = ?`,
     ).run(id));
+    recordCheckpointBytes("final", archive.byteLength);
     return id;
   }
 }

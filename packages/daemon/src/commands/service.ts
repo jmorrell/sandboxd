@@ -198,6 +198,8 @@ interface LiveCommand {
   readonly nonce: string;
   cancelCause: CancelCause | null;
   killed: boolean;
+  stdoutBytes: number;
+  stderrBytes: number;
   readonly deadlineAt: number;
   readonly telemetrySpan: Span;
 }
@@ -596,6 +598,8 @@ export class CommandService implements CommandRuntime {
       nonce: launch.nonce,
       cancelCause: null,
       killed: false,
+      stdoutBytes: 0,
+      stderrBytes: 0,
       deadlineAt: launch.deadlineAt,
       telemetrySpan,
     };
@@ -638,6 +642,8 @@ export class CommandService implements CommandRuntime {
         const chunk = parseJobEvent(
           await handle.readFile(jobEventPath(live.commandId, live.guestSequence)),
         );
+        if (chunk.kind === "stdout") live.stdoutBytes += chunk.data.byteLength;
+        else live.stderrBytes += chunk.data.byteLength;
         this.#spool.append(live.commandId, chunk.kind, chunk.data);
         live.guestSequence += 1;
         changed = true;
@@ -768,19 +774,22 @@ export class CommandService implements CommandRuntime {
       `SELECT started_at, ended_at, spool_bytes FROM commands WHERE command_id = ?`,
       live.commandId,
     );
-    const output = this.#journal.queryAll<{ kind: string; bytes: number }>(
-      `SELECT kind, coalesce(sum(length(data)), 0) AS bytes
+    const retainedOutput = this.#journal.queryOne<{ bytes: number }>(
+      `SELECT coalesce(sum(length(data)), 0) AS bytes
          FROM command_output
-        WHERE command_id = ? AND kind IN ('stdout', 'stderr')
-        GROUP BY kind`,
+        WHERE command_id = ? AND kind IN ('stdout', 'stderr')`,
       live.commandId,
     );
-    const bytes = new Map(output.map(({ kind, bytes: count }) => [kind, count]));
+    const retainedBytes = row?.spool_bytes ?? 0;
+    const producedBytes = live.stdoutBytes + live.stderrBytes;
+    const prunedBytes = Math.max(0, producedBytes - (retainedOutput?.bytes ?? 0));
     const attributes: Attributes = {
       "sandboxd.command.state": state,
-      "sandboxd.command.stdout_bytes": bytes.get("stdout") ?? 0,
-      "sandboxd.command.stderr_bytes": bytes.get("stderr") ?? 0,
-      "sandboxd.command.retained_bytes": row?.spool_bytes ?? 0,
+      "sandboxd.command.stdout_bytes": live.stdoutBytes,
+      "sandboxd.command.stderr_bytes": live.stderrBytes,
+      "sandboxd.command.retained_bytes": retainedBytes,
+      "sandboxd.command.pruned_bytes": prunedBytes,
+      "sandboxd.command.retention_status": prunedBytes === 0 ? "retained" : "partially-pruned",
       "sandboxd.command.escalated": live.killed,
     };
     const durationMs = row?.started_at !== null && row?.started_at !== undefined && row.ended_at !== null
@@ -789,9 +798,10 @@ export class CommandService implements CommandRuntime {
     recordCommandTerminal({
       state,
       durationMs,
-      stdoutBytes: bytes.get("stdout") ?? 0,
-      stderrBytes: bytes.get("stderr") ?? 0,
-      retainedBytes: row?.spool_bytes ?? 0,
+      stdoutBytes: live.stdoutBytes,
+      stderrBytes: live.stderrBytes,
+      retainedBytes,
+      prunedBytes,
     });
     if (exitCode !== undefined) attributes["sandboxd.command.exit_code"] = exitCode;
     if (reasonCode !== undefined) attributes["sandboxd.command.reason_code"] = reasonCode;

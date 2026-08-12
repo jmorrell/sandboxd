@@ -22,6 +22,11 @@ describe("operational metrics", () => {
       stderrBytes: 8,
       retainedBytes: 9,
     });
+    telemetry.recordWorkspaceBytes("future-action", 10, 11);
+    telemetry.recordCheckpointBytes("future-action", 12);
+    telemetry.recordRecovery("failed", 13, "future-phase");
+    telemetry.recordMaintenance("partial", 14, 15);
+    telemetry.recordRetention("future-kind", 2, 16);
 
     await provider.forceFlush();
     const metrics = exporter.getMetrics().flatMap(({ scopeMetrics }) =>
@@ -31,6 +36,11 @@ describe("operational metrics", () => {
     const operation = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.operation.count");
     const command = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.command.count");
     const pruned = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.command.pruned_bytes");
+    const workspace = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.workspace.bytes");
+    const checkpoint = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.checkpoint.bytes");
+    const recovery = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.recovery.count");
+    const maintenance = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.maintenance.count");
+    const retention = metrics.find(({ descriptor }) => descriptor.name === "sandboxd.retention.pruned");
 
     expect(rpc?.dataPoints[0]?.attributes).toEqual({ method: "other", outcome: "other" });
     expect(operation?.dataPoints[0]?.attributes).toEqual({
@@ -40,6 +50,14 @@ describe("operational metrics", () => {
     });
     expect(command?.dataPoints[0]?.attributes).toEqual({ state: "succeeded" });
     expect(pruned).toBeUndefined();
+    expect(workspace?.dataPoints[0]?.attributes).toEqual({ action: "other" });
+    expect(checkpoint?.dataPoints[0]?.attributes).toEqual({ action: "other" });
+    expect(recovery?.dataPoints[0]?.attributes).toEqual({
+      outcome: "failed",
+      "failure.reason": "other",
+    });
+    expect(maintenance?.dataPoints[0]?.attributes).toEqual({ outcome: "partial" });
+    expect(retention?.dataPoints[0]?.attributes).toEqual({ kind: "other" });
 
     await provider.shutdown();
   });

@@ -23,6 +23,13 @@ const OPERATION_KINDS = new Set([
 const RPC_OUTCOMES = new Set(["succeeded", "failed"]);
 const OPERATION_OUTCOMES = new Set(["succeeded", "failed", "outcome-unknown"]);
 const COMMAND_STATES = new Set(["succeeded", "failed", "canceled", "timeout", "interrupted"]);
+const WORKSPACE_ACTIONS = new Set(["upload", "download", "restore"]);
+const CHECKPOINT_ACTIONS = new Set(["create", "final", "restore"]);
+const PASS_OUTCOMES = new Set(["succeeded", "partial", "failed"]);
+const RECOVERY_FAILURE_REASONS = new Set([
+  "integrity", "commands", "transitional", "expiry", "reconnect", "gc",
+]);
+const RETENTION_KINDS = new Set(["checkpoint", "command-output", "operation-ledger"]);
 
 const meterDefaults = () => metrics.getMeter(INSTRUMENTATION_NAME, SERVICE_VERSION);
 
@@ -52,6 +59,11 @@ export interface OperationalMetrics {
   recordRpcCall(method: string, outcome: string, durationMs: number): void;
   recordOperation(kind: string, outcome: string, replayed: boolean, durationMs: number): void;
   recordCommandTerminal(spec: CommandTerminalMetrics): void;
+  recordWorkspaceBytes(action: string, expandedBytes?: number, compressedBytes?: number): void;
+  recordCheckpointBytes(action: string, bytes: number): void;
+  recordRecovery(outcome: string, durationMs: number, failureReason?: string): void;
+  recordMaintenance(outcome: string, durationMs: number, reclaimedBytes: number): void;
+  recordRetention(kind: string, count: number, bytes: number): void;
 }
 
 /**
@@ -101,6 +113,46 @@ export function createOperationalMetrics(meter: Meter = meterDefaults()): Operat
     description: "Command output bytes pruned by retention",
     unit: "By",
   });
+  const workspaceBytes = meter.createHistogram("sandboxd.workspace.bytes", {
+    description: "Expanded workspace bytes transferred",
+    unit: "By",
+  });
+  const workspaceCompressedBytes = meter.createHistogram("sandboxd.workspace.compressed_bytes", {
+    description: "Compressed workspace bytes transferred",
+    unit: "By",
+  });
+  const checkpointBytes = meter.createHistogram("sandboxd.checkpoint.bytes", {
+    description: "Checkpoint archive bytes processed",
+    unit: "By",
+  });
+  const recoveryCount = meter.createCounter("sandboxd.recovery.count", {
+    description: "Startup recovery passes completed",
+    unit: "{pass}",
+  });
+  const recoveryDuration = meter.createHistogram("sandboxd.recovery.duration", {
+    description: "Startup recovery pass duration",
+    unit: "ms",
+  });
+  const maintenanceCount = meter.createCounter("sandboxd.maintenance.count", {
+    description: "Maintenance sweeps completed",
+    unit: "{sweep}",
+  });
+  const maintenanceDuration = meter.createHistogram("sandboxd.maintenance.duration", {
+    description: "Maintenance sweep duration",
+    unit: "ms",
+  });
+  const maintenanceReclaimed = meter.createHistogram("sandboxd.maintenance.reclaimed_bytes", {
+    description: "Bytes reclaimed by a maintenance sweep",
+    unit: "By",
+  });
+  const retentionCount = meter.createCounter("sandboxd.retention.pruned", {
+    description: "Artifacts pruned by retention",
+    unit: "{artifact}",
+  });
+  const retentionBytes = meter.createHistogram("sandboxd.retention.pruned_bytes", {
+    description: "Bytes pruned by retention",
+    unit: "By",
+  });
 
   return {
     recordRpcCall(method, outcome, durationMs) {
@@ -133,23 +185,50 @@ export function createOperationalMetrics(meter: Meter = meterDefaults()): Operat
         prunedBytes.record(finiteNonNegative(spec.prunedBytes), attributes);
       }
     },
+    recordWorkspaceBytes(action, expanded, compressed) {
+      const attributes = labels({ action: bounded(action, WORKSPACE_ACTIONS) });
+      if (expanded !== undefined) workspaceBytes.record(finiteNonNegative(expanded), attributes);
+      if (compressed !== undefined) {
+        workspaceCompressedBytes.record(finiteNonNegative(compressed), attributes);
+      }
+    },
+    recordCheckpointBytes(action, bytes) {
+      checkpointBytes.record(finiteNonNegative(bytes), {
+        action: bounded(action, CHECKPOINT_ACTIONS),
+      });
+    },
+    recordRecovery(outcome, durationMs, failureReason) {
+      const attributes: Attributes = { outcome: bounded(outcome, PASS_OUTCOMES) };
+      if (failureReason !== undefined) {
+        attributes["failure.reason"] = bounded(failureReason, RECOVERY_FAILURE_REASONS);
+      }
+      recoveryCount.add(1, attributes);
+      recoveryDuration.record(finiteNonNegative(durationMs), attributes);
+    },
+    recordMaintenance(outcome, durationMs, reclaimed) {
+      const attributes = labels({ outcome: bounded(outcome, PASS_OUTCOMES) });
+      maintenanceCount.add(1, attributes);
+      maintenanceDuration.record(finiteNonNegative(durationMs), attributes);
+      maintenanceReclaimed.record(finiteNonNegative(reclaimed), attributes);
+    },
+    recordRetention(kind, count, bytes) {
+      if (count <= 0 && bytes <= 0) return;
+      const attributes = labels({ kind: bounded(kind, RETENTION_KINDS) });
+      retentionCount.add(finiteNonNegative(count), attributes);
+      retentionBytes.record(finiteNonNegative(bytes), attributes);
+    },
   };
 }
 
 let globalOperationalMetrics: OperationalMetrics | undefined;
 
-function defaultOperationalMetrics(): OperationalMetrics {
-  globalOperationalMetrics ??= createOperationalMetrics();
-  return globalOperationalMetrics;
-}
-
 /** Register instruments after NodeSDK has installed its global meter provider. */
 export function registerOperationalMetrics(): void {
-  defaultOperationalMetrics();
+  globalOperationalMetrics = createOperationalMetrics();
 }
 
 export function recordRpcCall(method: string, outcome: string, durationMs: number): void {
-  defaultOperationalMetrics().recordRpcCall(method, outcome, durationMs);
+  globalOperationalMetrics?.recordRpcCall(method, outcome, durationMs);
 }
 
 export function recordOperation(
@@ -158,9 +237,37 @@ export function recordOperation(
   replayed: boolean,
   durationMs: number,
 ): void {
-  defaultOperationalMetrics().recordOperation(kind, outcome, replayed, durationMs);
+  globalOperationalMetrics?.recordOperation(kind, outcome, replayed, durationMs);
 }
 
 export function recordCommandTerminal(spec: CommandTerminalMetrics): void {
-  defaultOperationalMetrics().recordCommandTerminal(spec);
+  globalOperationalMetrics?.recordCommandTerminal(spec);
+}
+
+export function recordWorkspaceBytes(
+  action: string,
+  expandedBytes?: number,
+  compressedBytes?: number,
+): void {
+  globalOperationalMetrics?.recordWorkspaceBytes(action, expandedBytes, compressedBytes);
+}
+
+export function recordCheckpointBytes(action: string, bytes: number): void {
+  globalOperationalMetrics?.recordCheckpointBytes(action, bytes);
+}
+
+export function recordRecovery(
+  outcome: string,
+  durationMs: number,
+  failureReason?: string,
+): void {
+  globalOperationalMetrics?.recordRecovery(outcome, durationMs, failureReason);
+}
+
+export function recordMaintenance(outcome: string, durationMs: number, reclaimedBytes: number): void {
+  globalOperationalMetrics?.recordMaintenance(outcome, durationMs, reclaimedBytes);
+}
+
+export function recordRetention(kind: string, count: number, bytes: number): void {
+  globalOperationalMetrics?.recordRetention(kind, count, bytes);
 }
