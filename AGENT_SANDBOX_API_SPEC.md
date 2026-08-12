@@ -46,6 +46,8 @@ interface SandboxControl {
 
 interface ListSandboxesRequest {
   repository?: string;
+  /** Tentative pending comparison with another provider API. */
+  labels?: Record<string, string>;
   states?: SandboxState[];
 }
 
@@ -54,10 +56,12 @@ interface SandboxSummary {
   displayName: string;
   description: string;
   repository?: string;
+  /** Tentative pending comparison with another provider API. */
+  labels?: Record<string, string>;
   state: SandboxState;
   createdAt: number;
   updatedAt: number;
-  lastUsedAt?: number;
+  lastActivityAt?: number;
 }
 
 interface OpenedSandbox {
@@ -67,13 +71,16 @@ interface OpenedSandbox {
 ```
 
 `list` returns metadata, not sturdy references. Results contain only sandboxes
-owned by the authenticated principal and are ordered by most recent use. The
+owned by the authenticated principal and are ordered by most recent activity. The
 optional repository filter is an exact match on a normalized, secret-free
 repository identity. Repository metadata must not contain embedded
 credentials.
 
-`open` records `lastUsedAt` and returns a live, full-permission session
-capability. It fails without revealing another principal's sandbox.
+`open` returns a live, full-permission session capability. It fails without
+revealing another principal's sandbox. `lastActivityAt` is distinct from
+`updatedAt`: it records meaningful sandbox use such as command launch,
+workspace mutation, lifecycle mutation, exposed-port access, or metadata
+update. Passive discovery through `list` does not count as activity.
 
 Creation may accept initial metadata, and a live session may update it:
 
@@ -82,6 +89,8 @@ interface SandboxMetadataRequest {
   operationId: string;
   description: string;
   repository?: string;
+  /** Tentative pending comparison with another provider API. */
+  labels?: Record<string, string>;
 }
 
 interface SandboxSession {
@@ -99,6 +108,19 @@ interpreted as configuration. Examples include:
 
 Updating metadata changes the existing sandbox. This revision does not define
 `saveAs`, cloning, immutable sandbox versions, or description history.
+
+### Tentative labels
+
+Bounded string labels are a promising complement to the first-class
+description and repository fields. They would let agents attach small,
+filterable facts such as `runtime=node`, `framework=wrangler`, or
+`browser=none` without parsing prose. They must not contain secrets or become
+executable configuration.
+
+The exact label schema, limits, replacement/merge behavior, and list-filter
+semantics are deliberately **tentative** until at least one more provider API
+has been reviewed. First-class `description` and `repository` remain decided;
+labels do not replace either one.
 
 ## 3. Commands and reconnection
 
@@ -178,7 +200,25 @@ repository-local ignored directory such as `/workspace/.agent-tools` when the
 tool supports relocating its cache. `.sandboxd` remains reserved and must not
 be used for agent-managed tools.
 
-## 5. No fork-based saved sandboxes
+## 5. Future full-filesystem snapshots and archives
+
+A workspace checkpoint and a saved execution environment are different
+artifacts. Preserve that distinction in future naming and capability
+discovery:
+
+- a **workspace checkpoint** contains the recoverable `/workspace` tree;
+- an **environment snapshot** captures reusable filesystem/tooling state from
+  which a new sandbox may be created; and
+- an **archive** is cold retention of an existing inactive sandbox, optimized
+  for storage rather than fast reuse.
+
+Environment snapshots could eventually support the earlier “save this prepared
+sandbox” workflow, including tools installed outside `/workspace`, if a backend
+can provide truthful independent-copy and recovery semantics. This revision
+does not add snapshot or archive methods, promise portability across backends,
+or change workspace checkpoint behavior.
+
+## 6. No fork-based saved sandboxes
 
 Do not use smolvm 1.7.7 `fork` or `forkBatch` to implement `saveAs` or durable
 sandbox versions.
@@ -200,7 +240,7 @@ propose a Dockerfile change when the environment should be reproducible.
 Forking may be reconsidered independently for disposable parallel work, but it
 is not part of this agent-discovery revision.
 
-## 6. Exposed ports
+## 7. Exposed ports
 
 Replace the application-specific `preview` vocabulary with `exposePort`
 vocabulary. The mechanism publishes a guest TCP port on a daemon-allocated
@@ -253,7 +293,7 @@ Capability discovery may retain `ingress` as the technical category because
 it describes backend behavior, but user-facing methods and types use exposed
 port terminology.
 
-## 7. Browser architecture deferred
+## 8. Browser architecture deferred
 
 This revision does not decide where a browser runs. Future browsing and
 screenshot support may use:
@@ -266,13 +306,38 @@ The exposed-port API is compatible with all three choices. It only makes a
 guest service reachable through host loopback and does not advertise browser,
 screenshot, authentication, or wake-on-request behavior.
 
-## 8. Proposed implementation order
+## 9. Possible subordinate capabilities
+
+The session interface may eventually be divided into cohesive subordinate
+capabilities rather than accumulating every method on one object:
+
+```ts
+interface SandboxSession {
+  inspect(): Promise<SandboxInfo>;
+  commands(): Promise<CommandControl>;
+  workspace(): Promise<WorkspaceControl>;
+  exposedPorts(): Promise<ExposedPortControl>;
+  // lifecycle methods remain on the session
+}
+```
+
+This would be more than cosmetic organization. Each returned object could
+carry only its relevant permission subset, making authority attenuation
+structural and keeping derived capabilities no more powerful than their
+parent.
+
+This grouping is a future design option, not part of the current proposed API
+revision. The next provider comparison should inform whether the additional
+objects improve agent ergonomics enough to justify the extra indirection.
+
+## 10. Proposed implementation order
 
 1. Remove `exec`, rename `CreatedCommand` to `StartedCommand`, and add
    `listCommands` with permission and response-bound tests.
 2. Add durable sandbox description/repository metadata and journal migration.
 3. Add authenticated `list` and `open`, including ownership, filtering, and
-   last-used ordering tests.
+   last-activity ordering tests. Keep labels tentative until the provider API
+   comparison is complete.
 4. Rename preview protocol fields and methods to exposed-port terminology.
 5. Update the client, test CLI, acceptance map, and `SPEC.md` once the revised
    interface is implemented.
