@@ -68,6 +68,11 @@ Every signal includes standard resource attributes where available and:
 - `sandboxd.backend.name`
 - `sandboxd.backend.version`
 
+The resource is an explicit allowlist. Node's automatic resource detectors are
+disabled because they export `process.executable.path`, `process.command`, and
+`process.command_args`, which can contain host paths or secrets. Viewer-backed
+acceptance rejects every resource attribute outside the list above.
+
 ## 4. Wide RPC attributes
 
 The RPC boundary records the stable method and capability type, transport,
@@ -92,6 +97,12 @@ The command lifetime span records identifiers, configured timeout, argument
 count, environment-key count, working-directory category, launch duration,
 terminal state, exit or reason code, cancellation/escalation path, wall time,
 stdout/stderr bytes, retained/pruned bytes, and retention status.
+
+Produced stdout/stderr bytes are counted by the live pump. Retained bytes come
+from the durable spool, and already-pruned output is the measured difference
+between produced bytes and retained stdout/stderr rows. Future retention is
+reported by aggregate retention metrics because an ended span cannot be
+truthfully mutated later.
 
 It does not record argv values, environment values, guest output, or raw guest
 paths.
@@ -186,3 +197,9 @@ viewer owns the database, validation uses its JSON-RPC API: `searchTraces` and
 metrics. Direct DuckDB queries are an offline fallback because the running
 viewer holds the database writer lock. The final live gate repeats
 representative operations on the Debian Smol/KVM backend.
+
+`npm run telemetry:smoke` owns a unique `service.instance.id`, performs the
+viewer JSON-RPC checks itself after shutdown, and fails unless the expected
+spans and metric streams for that exact run arrive. It also injects a sentinel
+through command environment and output and rejects that value, unexpected
+resource fields, or a wide span missing `main = true`.
