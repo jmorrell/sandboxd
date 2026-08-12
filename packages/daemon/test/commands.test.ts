@@ -465,7 +465,11 @@ describe("stop-order (§9.4)", () => {
 describe("aggregate limits (§9.6)", () => {
   it("runs a second command and polls output while the first remains live", async () => {
     h = await createCommandHarness();
-    const long = await h.exec(["/bin/sh", "-c", "echo first; sleep 0.8; echo last"]);
+    const long = await h.exec([
+      "/bin/sh",
+      "-c",
+      "echo first; while [ ! -f aggregate-release ]; do sleep 0.01; done; echo last",
+    ]);
     await h.waitFor(() => h!.outputText(long.commandId).includes("first"));
 
     const quick = await h.exec(["/bin/sh", "-c", "echo quick"]);
@@ -474,6 +478,8 @@ describe("aggregate limits (§9.6)", () => {
     expect(h.row(long.commandId).state).toBe("running");
     expect(h.outputText(long.commandId)).toContain("first\n");
 
+    const release = await h.exec(["/bin/sh", "-c", "touch aggregate-release"]);
+    expect((await h.waitTerminal(release.commandId)).state).toBe("succeeded");
     await h.waitTerminal(long.commandId);
     expect(h.outputText(long.commandId)).toBe("first\nlast\n");
   });
