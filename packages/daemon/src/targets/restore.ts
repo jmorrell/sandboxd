@@ -43,7 +43,7 @@ export interface RestoreDeps extends TargetContext {
 
 export function restoreTarget(
   deps: RestoreDeps,
-  refString: unknown,
+  refString: string,
   ownerId: string,
 ): RestoredTargetRecord {
   const db = deps.journal.db;

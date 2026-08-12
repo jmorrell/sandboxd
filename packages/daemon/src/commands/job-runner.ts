@@ -4,6 +4,8 @@ import {
   EnvSchema,
   WorkspacePathSchema,
 } from "@sandboxd/protocol";
+import { z } from "zod";
+import type { JsonValue } from "../json.js";
 
 /** Version of the private daemon-to-runner file protocol. */
 export const JOB_PROTOCOL_VERSION = 1 as const;
@@ -154,7 +156,7 @@ export function parseJobState(
       "version", "commandId", "nonce", "bootId", "state", "runner", "child",
       "nextEvent", "earliestEvent",
     ], "job state");
-    return { ...common, state: "running", child: parseProcess(value["child"], "child") };
+    return { ...common, state: "running", child: parseProcess(field(value, "child"), "child") };
   }
   if (value["state"] === "terminal") {
     assertKeys(value, [
@@ -165,14 +167,14 @@ export function parseJobState(
       return {
         ...common,
         state: "terminal",
-        terminal: parseTerminal(value["terminal"]),
+        terminal: parseTerminal(field(value, "terminal")),
       };
     }
     return {
       ...common,
       state: "terminal",
-      child: parseProcess(value["child"], "child"),
-      terminal: parseTerminal(value["terminal"]),
+      child: parseProcess(field(value, "child"), "child"),
+      terminal: parseTerminal(field(value, "terminal")),
     };
   }
   throw new Error("job state has an invalid state");
@@ -488,96 +490,107 @@ else terminal = { kind: "error", reason: "stream-lost" };
 await writeState(terminal);
 `;
 
-function parseJobRequestObject(input: unknown): JobRequest {
+type ParsedObject = { readonly [key: string]: JsonValue | undefined };
+
+function field(value: ParsedObject, key: string): JsonValue {
+  const result = value[key];
+  if (result === undefined) throw new Error(`missing field: ${key}`);
+  return result;
+}
+
+function parseJobRequestObject(input: JsonValue | JobRequest): JobRequest {
   const value = asRecord(input, "job request");
   assertKeys(value, [
     "version", "commandId", "nonce", "bootId", "argv", "cwd", "executionCwd", "workspaceRoot",
     "env", "timeoutMs", "maxUnackedOutputBytes", "verifyKernelBootId",
   ], "job request");
   if (value["version"] !== JOB_PROTOCOL_VERSION) throw new Error("job request version is unsupported");
-  const commandId = parseCommandId(value["commandId"]);
-  const nonce = parseText(value["nonce"], NONCE_PATTERN, "nonce");
-  const bootId = parseText(value["bootId"], BOOT_ID_PATTERN, "boot id");
-  const argv = ArgvSchema.parse(value["argv"]);
-  const cwd = WorkspacePathSchema.parse(value["cwd"]);
-  const executionCwd = parseAbsolutePath(value["executionCwd"], "execution cwd");
-  const workspaceRoot = parseAbsolutePath(value["workspaceRoot"], "workspace root");
-  const env = EnvSchema.parse(value["env"]);
-  const timeoutMs = parseInteger(value["timeoutMs"], 1, 1_800_000, "timeout");
+  const commandId = parseCommandId(field(value, "commandId"));
+  const nonce = parseText(field(value, "nonce"), NONCE_PATTERN, "nonce");
+  const bootId = parseText(field(value, "bootId"), BOOT_ID_PATTERN, "boot id");
+  const argv = ArgvSchema.parse(field(value, "argv"));
+  const cwd = WorkspacePathSchema.parse(field(value, "cwd"));
+  const executionCwd = parseAbsolutePath(field(value, "executionCwd"), "execution cwd");
+  const workspaceRoot = parseAbsolutePath(field(value, "workspaceRoot"), "workspace root");
+  const env = EnvSchema.parse(field(value, "env"));
+  const timeoutMs = parseInteger(field(value, "timeoutMs"), 1, 1_800_000, "timeout");
   const maxUnackedOutputBytes = parseInteger(
-    value["maxUnackedOutputBytes"], JOB_EVENT_CHUNK_BYTES, 64 * 1024 * 1024, "output bound",
+    field(value, "maxUnackedOutputBytes"), JOB_EVENT_CHUNK_BYTES, 64 * 1024 * 1024, "output bound",
   );
-  if (typeof value["verifyKernelBootId"] !== "boolean") {
+  const verifyKernelBootId = z.boolean().safeParse(field(value, "verifyKernelBootId"));
+  if (!verifyKernelBootId.success) {
     throw new Error("job request boot verification flag is invalid");
   }
   return {
     version: JOB_PROTOCOL_VERSION, commandId, nonce, bootId, argv, cwd, executionCwd,
     workspaceRoot, env, timeoutMs, maxUnackedOutputBytes,
-    verifyKernelBootId: value["verifyKernelBootId"],
+    verifyKernelBootId: verifyKernelBootId.data,
   };
 }
 
-function parseStateBase(value: Record<string, unknown>): JobStateBase {
+function parseStateBase(value: ParsedObject): JobStateBase {
   if (value["version"] !== JOB_PROTOCOL_VERSION) throw new Error("job state version is unsupported");
-  const nextEvent = parseInteger(value["nextEvent"], 1, MAX_EVENT_SEQUENCE, "next event");
-  const earliestEvent = parseInteger(value["earliestEvent"], 1, nextEvent, "earliest event");
+  const nextEvent = parseInteger(field(value, "nextEvent"), 1, MAX_EVENT_SEQUENCE, "next event");
+  const earliestEvent = parseInteger(field(value, "earliestEvent"), 1, nextEvent, "earliest event");
   return {
     version: JOB_PROTOCOL_VERSION,
-    commandId: parseCommandId(value["commandId"]),
-    nonce: parseText(value["nonce"], NONCE_PATTERN, "nonce"),
-    bootId: parseText(value["bootId"], BOOT_ID_PATTERN, "boot id"),
-    runner: parseProcess(value["runner"], "runner"),
+    commandId: parseCommandId(field(value, "commandId")),
+    nonce: parseText(field(value, "nonce"), NONCE_PATTERN, "nonce"),
+    bootId: parseText(field(value, "bootId"), BOOT_ID_PATTERN, "boot id"),
+    runner: parseProcess(field(value, "runner"), "runner"),
     nextEvent,
     earliestEvent,
   };
 }
 
-function parseProcess(input: unknown, label: string): JobProcessIdentity {
+function parseProcess(input: JsonValue, label: string): JobProcessIdentity {
   const value = asRecord(input, label);
   assertKeys(value, ["pid", "startTicks"], label);
   return {
-    pid: parseInteger(value["pid"], 2, MAX_PID, `${label} pid`),
-    startTicks: parseText(value["startTicks"], /^\d{1,32}$/u, `${label} start ticks`),
+    pid: parseInteger(field(value, "pid"), 2, MAX_PID, `${label} pid`),
+    startTicks: parseText(field(value, "startTicks"), /^\d{1,32}$/u, `${label} start ticks`),
   };
 }
 
-function parseTerminal(input: unknown): JobTerminal {
+function parseTerminal(input: JsonValue): JobTerminal {
   const value = asRecord(input, "terminal result");
   if (value["kind"] === "exit") {
     assertKeys(value, ["kind", "exitCode"], "terminal result");
-    return { kind: "exit", exitCode: parseInteger(value["exitCode"], 0, 255, "exit code") };
+    return { kind: "exit", exitCode: parseInteger(field(value, "exitCode"), 0, 255, "exit code") };
   }
   if (value["kind"] === "error") {
     assertKeys(value, ["kind", "reason"], "terminal result");
-    const reasons = ["launch-failed", "timeout", "canceled", "output-limit", "stream-lost"] as const;
-    if (!(reasons as readonly unknown[]).includes(value["reason"])) {
+    const reason = z.enum(["launch-failed", "timeout", "canceled", "output-limit", "stream-lost"])
+      .safeParse(field(value, "reason"));
+    if (!reason.success) {
       throw new Error("terminal result has an invalid reason");
     }
-    type ErrorReason = Extract<JobTerminal, { kind: "error" }>["reason"];
-    return { kind: "error", reason: value["reason"] as ErrorReason };
+    return { kind: "error", reason: reason.data };
   }
   throw new Error("terminal result has an invalid kind");
 }
 
-function parseJson(input: string | Uint8Array, label: string): unknown {
+function parseJson(input: string | Uint8Array, label: string): JsonValue {
   try {
-    const text = typeof input === "string" ? input : new TextDecoder("utf-8", { fatal: true }).decode(input);
+    const text = input instanceof Uint8Array
+      ? new TextDecoder("utf-8", { fatal: true }).decode(input)
+      : input;
     if (Buffer.byteLength(text, "utf8") > 64 * 1024) throw new Error("too large");
-    return JSON.parse(text) as unknown;
+    return JSON.parse(text) as JsonValue;
   } catch {
     throw new Error(`${label} is not valid bounded JSON`);
   }
 }
 
-function asRecord(value: unknown, label: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+function asRecord(value: JsonValue | JobRequest, label: string): ParsedObject {
+  if (value === null || Array.isArray(value) || !(value instanceof Object)) {
     throw new Error(`${label} must be an object`);
   }
-  return value as Record<string, unknown>;
+  return value as ParsedObject;
 }
 
 function assertKeys(
-  value: Record<string, unknown>,
+  value: ParsedObject,
   allowed: readonly string[],
   label: string,
   optional: readonly string[] = [],
@@ -590,27 +603,25 @@ function assertKeys(
   }
 }
 
-function parseCommandId(value: unknown): string {
+function parseCommandId(value: JsonValue): string {
   return CommandIdSchema.parse(value);
 }
 
-function parseText(value: unknown, pattern: RegExp, label: string): string {
-  if (typeof value !== "string" || !pattern.test(value)) throw new Error(`${label} is invalid`);
-  return value;
+function parseText(value: JsonValue, pattern: RegExp, label: string): string {
+  const parsed = z.string().regex(pattern).safeParse(value);
+  if (!parsed.success) throw new Error(`${label} is invalid`);
+  return parsed.data;
 }
 
-function parseAbsolutePath(value: unknown, label: string): string {
-  if (typeof value !== "string" || !ABSOLUTE_PATH_PATTERN.test(value)) {
-    throw new Error(`${label} is invalid`);
-  }
-  return value;
+function parseAbsolutePath(value: JsonValue, label: string): string {
+  return parseText(value, ABSOLUTE_PATH_PATTERN, label);
 }
 
-function parseInteger(value: unknown, min: number, max: number, label: string): number {
+function parseInteger(value: JsonValue, min: number, max: number, label: string): number {
   if (!isSafeIntBetween(value, min, max)) throw new Error(`${label} is out of range`);
   return value;
 }
 
-function isSafeIntBetween(value: unknown, min: number, max: number): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+function isSafeIntBetween(value: JsonValue, min: number, max: number): value is number {
+  return z.number().int().min(min).max(max).safeParse(value).success;
 }

@@ -36,6 +36,7 @@
  */
 
 import type { ZodType } from "zod";
+import { z } from "zod";
 
 import type {
   CreateSandboxRequest,
@@ -179,7 +180,7 @@ export interface SandboxServiceDeps {
   readonly commands?: CommandRuntime;
 }
 
-function parseWith<T>(schema: ZodType<T>, value: unknown, internalReason: string): T {
+function parseWith<T>(schema: ZodType<T>, value: CreateSandboxRequest, internalReason: string): T {
   const result = schema.safeParse(value);
   if (!result.success) {
     throw failure(createSandboxdError("invalid-argument"), { internalReason });
@@ -188,7 +189,7 @@ function parseWith<T>(schema: ZodType<T>, value: unknown, internalReason: string
 }
 
 /** Round-trip through JSON so a wire object satisfies the journal's value model. */
-function asJson(value: unknown): JsonObject {
+function asJson<T>(value: T): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject;
 }
 
@@ -210,17 +211,13 @@ interface SessionRefDescriptor {
  * is therefore stale the moment any fence has advanced, which is the safe
  * direction to be wrong in.
  */
-function readSessionDescriptor(record: unknown): SessionRefDescriptor {
-  const raw = (record ?? {}) as Record<string, unknown>;
-  const policy = PermissionPolicySchema.safeParse(raw["refPolicy"]);
-  const generation = raw["refGeneration"];
+function readSessionDescriptor(record: JsonObject): SessionRefDescriptor {
+  const policy = PermissionPolicySchema.safeParse(record["refPolicy"]);
+  const generation = z.number().int().min(1).safeParse(record["refGeneration"]);
   return {
-    sessionId: String(raw["sessionId"] ?? ""),
+    sessionId: String(record["sessionId"] ?? ""),
     refPolicy: policy.success ? policy.data : [...FULL_SESSION_POLICY],
-    refGeneration:
-      typeof generation === "number" && Number.isInteger(generation) && generation >= 1
-        ? generation
-        : 1,
+    refGeneration: generation.success ? generation.data : 1,
   };
 }
 

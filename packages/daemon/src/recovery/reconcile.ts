@@ -50,6 +50,7 @@ import { DeadlineExceededError, withDeadline } from "../deadline.js";
 import type { FaultInjector } from "../faults.js";
 import { NoopFaultInjector } from "../faults.js";
 import type { Journal } from "../journal/db.js";
+import type { JsonObject } from "../json.js";
 import { appendEvent } from "../journal/events.js";
 import { DAY_MS, pruneOperations } from "../operations/ledger.js";
 import { revokeExpiredRefs, revokeSessionRefs } from "../refs/sturdy-refs.js";
@@ -614,7 +615,7 @@ export class Reconciler {
     row: SandboxRow,
     nextState: SandboxState,
     operationOutcome: "succeeded" | "failed" | "outcome-unknown",
-    detail: Record<string, unknown>,
+    detail: JsonObject,
     options: { releasePort?: boolean; lastErrorCode?: string } = {},
   ): void {
     const now = this.#clock.now();
@@ -638,7 +639,7 @@ export class Reconciler {
           from: row.state,
           to: nextState,
           operationOutcome,
-          ...(detail as Record<string, never>),
+          ...detail,
         },
         now,
       });

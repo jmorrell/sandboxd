@@ -34,7 +34,14 @@ import type {
   ExecRequest,
   Permission,
 } from "@sandboxd/protocol";
-import { ExecRequestSchema, createSandboxdError } from "@sandboxd/protocol";
+import {
+  CommandIdSchema,
+  CommandInfoSchema,
+  ExecRequestSchema,
+  PermissionPolicySchema,
+  createSandboxdError,
+} from "@sandboxd/protocol";
+import { z } from "zod";
 
 import type { SandboxBackend } from "../backend/types.js";
 import type { Clock, TimerHandle } from "../clock.js";
@@ -707,7 +714,7 @@ export class CommandService implements CommandRuntime {
         const info = toCommandInfo(requireCommandRow(ctx.db, request.commandId));
         return { record: asJson(info), value: info };
       },
-      materialize: (record) => record as unknown as CommandInfo,
+      materialize: (record) => CommandInfoSchema.parse(record),
     });
     return outcome.value;
   }
@@ -955,7 +962,7 @@ export function commitTerminalRow(
   );
 }
 
-function asJson(value: unknown): JsonObject {
+function asJson<T>(value: T): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject;
 }
 
@@ -971,19 +978,14 @@ interface CommandRefDescriptor {
   readonly refGeneration: number;
 }
 
-function readCommandDescriptor(record: unknown): CommandRefDescriptor {
-  const raw = (record ?? {}) as Record<string, unknown>;
-  const policy = Array.isArray(raw["refPolicy"])
-    ? (raw["refPolicy"] as Permission[])
-    : [...COMMAND_REF_POLICY];
-  const generation = raw["refGeneration"];
+function readCommandDescriptor(record: JsonObject): CommandRefDescriptor {
+  const policy = PermissionPolicySchema.safeParse(record["refPolicy"]);
+  const commandId = CommandIdSchema.safeParse(record["commandId"]);
+  const generation = z.number().int().min(1).safeParse(record["refGeneration"]);
   return {
-    commandId: String(raw["commandId"] ?? ""),
-    refPolicy: policy,
-    refGeneration:
-      typeof generation === "number" && Number.isInteger(generation) && generation >= 1
-        ? generation
-        : 1,
+    commandId: commandId.success ? commandId.data : "",
+    refPolicy: policy.success ? [...policy.data] : [...COMMAND_REF_POLICY],
+    refGeneration: generation.success ? generation.data : 1,
   };
 }
 

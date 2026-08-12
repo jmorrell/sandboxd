@@ -45,6 +45,8 @@ import {
   ReadOutputRequestSchema,
   PutWorkspaceRequestSchema,
   CheckpointIdSchema,
+  OperationIdSchema,
+  SturdyRefSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -55,6 +57,7 @@ import type { Journal } from "../journal/db.js";
 import type { CommandService } from "../commands/service.js";
 import type { SandboxService } from "../sandboxes/service.js";
 import type { WorkspaceService } from "../workspaces/service.js";
+import type { JsonValue } from "../json.js";
 import type { CommandTarget } from "../targets/command-target.js";
 import type { RestoreDeps } from "../targets/restore.js";
 import { restoreTarget } from "../targets/restore.js";
@@ -91,15 +94,15 @@ export interface RpcContext {
 
 /** Validate a pass-by-value input, mapping any rejection to `invalid-argument`. */
 function validate<T>(
-  schema: { safeParse: (value: unknown) => { success: boolean; data?: unknown } },
-  value: unknown,
+  schema: import("zod").ZodType<T>,
+  value: JsonValue,
   internalReason: string,
 ): T {
   const result = schema.safeParse(value);
   if (!result.success) {
     throw failure(createSandboxdError("invalid-argument"), { internalReason });
   }
-  return result.data as T;
+  return result.data;
 }
 
 // --------------------------------------------------------------------------
@@ -186,7 +189,7 @@ export class BootstrapTarget extends RpcTarget {
     this.#connection = connection;
   }
 
-  authenticate(grant: unknown): Promise<SandboxControlTarget> {
+  authenticate(grant: string): Promise<SandboxControlTarget> {
     return guard(this.#connection.calls, () => {
       this.#connection.auth.assertNotLocked();
       let ownerId: string;
@@ -213,6 +216,11 @@ export interface CreatedSandboxResponse {
   readonly info: SandboxInfo;
 }
 
+interface DestroyTargetRequest {
+  operationId: string;
+  discardWorkspace?: boolean;
+}
+
 /** §6: `RestoredTarget`, discriminated because refs are opaque to callers. */
 export type RestoredTargetResponse =
   | { readonly kind: "session"; readonly session: SessionRpcTarget; readonly info: SandboxInfo }
@@ -230,7 +238,7 @@ export class SandboxControlTarget extends RpcTarget {
     this.#ownerId = ownerId;
   }
 
-  create(request: unknown): Promise<CreatedSandboxResponse> {
+  create(request: JsonValue): Promise<CreatedSandboxResponse> {
     return guard(this.#connection.calls, async () => {
       const req = validate<Parameters<SandboxService["create"]>[1]>(
         CreateSandboxRequestSchema,
@@ -255,11 +263,11 @@ export class SandboxControlTarget extends RpcTarget {
    * target's stored `owner_id` must equal the authenticated principal, and
    * every failure returns the single error `invalid-reference`.
    */
-  restore(ref: unknown): Promise<RestoredTargetResponse> {
+  restore(ref: JsonValue): Promise<RestoredTargetResponse> {
     return guard(this.#connection.calls, () => {
       const restored = restoreTarget(
         targetContext(this.#ctx),
-        ref,
+        asRestoreRef(ref),
         this.#ownerId,
       );
       if (restored.kind === "session") {
@@ -330,7 +338,7 @@ export class SessionRpcTarget extends RpcTarget {
     return guard(this.#connection.calls, () => this.#target.inspect());
   }
 
-  exposedPort(guestPort: unknown): Promise<ExposedPort> {
+  exposedPort(guestPort: JsonValue): Promise<ExposedPort> {
     return guard(this.#connection.calls, () => {
       if (guestPort !== 8787) {
         throw failure(createSandboxdError("invalid-argument"), {
@@ -341,39 +349,40 @@ export class SessionRpcTarget extends RpcTarget {
     });
   }
 
-  stop(operationId: unknown): Promise<SandboxInfo> {
+  stop(operationId: JsonValue): Promise<SandboxInfo> {
     return guard(this.#connection.calls, () => this.#target.stop(asOperationId(operationId)));
   }
 
-  start(operationId: unknown): Promise<SandboxInfo> {
+  start(operationId: JsonValue): Promise<SandboxInfo> {
     return guard(this.#connection.calls, () => this.#target.start(asOperationId(operationId)));
   }
 
-  destroy(request: unknown): Promise<DestroyResult> {
+  destroy(request: JsonValue): Promise<DestroyResult> {
     return guard(this.#connection.calls, () => {
-      const req = validate<{ operationId: string; discardWorkspace?: boolean }>(
+      const req = validate<{ operationId: string; discardWorkspace?: boolean | undefined }>(
         DestroySandboxRequestSchema,
         request,
         "destroy-request-invalid",
       );
-      return this.#target.destroy({
+      const destroyRequest: DestroyTargetRequest = {
         operationId: req.operationId,
-        ...(req.discardWorkspace === undefined
-          ? {}
-          : { discardWorkspace: req.discardWorkspace }),
-      });
+      };
+      if (req.discardWorkspace !== undefined) {
+        destroyRequest.discardWorkspace = req.discardWorkspace;
+      }
+      return this.#target.destroy(destroyRequest);
     });
   }
 
   /** §6 [R1-2]: requires `command.read` and `command.session_id === session_id`. */
-  command(commandId: unknown): Promise<CommandRpcTarget> {
+  command(commandId: JsonValue): Promise<CommandRpcTarget> {
     return guard(this.#connection.calls, async () => {
       const id = validate<string>(CommandIdSchema, commandId, "command-id-invalid");
       return new CommandRpcTarget(this.#ctx, this.#connection, await this.#target.command(id));
     });
   }
 
-  startCommand(request: unknown): Promise<StartedCommandResponse> {
+  startCommand(request: JsonValue): Promise<StartedCommandResponse> {
     return guard(this.#connection.calls, async () => {
       const req = validate<ExecRequest>(ExecRequestSchema, request, "exec-request-invalid");
       const created = await this.#target.startCommand(req);
@@ -390,7 +399,7 @@ export class SessionRpcTarget extends RpcTarget {
     return guard(this.#connection.calls, () => this.#target.listCommands());
   }
 
-  putWorkspace(request: unknown, archive: ArchiveStream): Promise<WorkspaceRevision> {
+  putWorkspace(request: JsonValue, archive: ArchiveStream): Promise<WorkspaceRevision> {
     return guard(this.#connection.calls, () => {
       const req = validate<PutWorkspaceRequest>(
         PutWorkspaceRequestSchema,
@@ -405,12 +414,12 @@ export class SessionRpcTarget extends RpcTarget {
     return guard(this.#connection.calls, () => this.#target.getWorkspace());
   }
 
-  checkpointWorkspace(operationId: unknown): Promise<WorkspaceCheckpoint> {
+  checkpointWorkspace(operationId: JsonValue): Promise<WorkspaceCheckpoint> {
     return guard(this.#connection.calls, () =>
       this.#target.checkpointWorkspace(asOperationId(operationId)));
   }
 
-  restoreWorkspaceCheckpoint(operationId: unknown, checkpointId: unknown): Promise<WorkspaceRevision> {
+  restoreWorkspaceCheckpoint(operationId: JsonValue, checkpointId: JsonValue): Promise<WorkspaceRevision> {
     return guard(this.#connection.calls, () => this.#target.restoreWorkspaceCheckpoint(
       asOperationId(operationId),
       validate<string>(CheckpointIdSchema, checkpointId, "checkpoint-id-invalid"),
@@ -426,15 +435,24 @@ export interface StartedCommandResponse {
 }
 
 /** Operation ids are caller-supplied and bounded by §7; validate before use. */
-function asOperationId(value: unknown): string {
-  if (typeof value !== "string") {
+function asOperationId(value: JsonValue): string {
+  const parsed = OperationIdSchema.safeParse(value);
+  if (!parsed.success) {
     throw failure(createSandboxdError("invalid-argument"), {
       internalReason: "operation-id-invalid",
     });
   }
-  // The domain target re-validates with `OperationIdSchema`; this only rejects
-  // the non-string case the schema cannot express as a bound.
-  return value;
+  return parsed.data;
+}
+
+function asRestoreRef(value: JsonValue): string {
+  const parsed = SturdyRefSchema.safeParse(value);
+  if (!parsed.success) {
+    throw failure(createSandboxdError("invalid-reference"), {
+      internalReason: "ref-malformed",
+    });
+  }
+  return parsed.data;
 }
 
 // --------------------------------------------------------------------------
@@ -462,9 +480,9 @@ export class CommandRpcTarget extends RpcTarget {
     return guard(this.#connection.calls, () => this.#target.wait());
   }
 
-  readOutput(request: unknown): Promise<CommandOutput> {
+  readOutput(request: JsonValue): Promise<CommandOutput> {
     return guard(this.#connection.calls, async () => {
-      const req = validate<{ maxBytes?: number }>(
+      const req = validate<{ maxBytes?: number | undefined }>(
         ReadOutputRequestSchema,
         request ?? {},
         "read-output-request-invalid",
@@ -481,7 +499,7 @@ export class CommandRpcTarget extends RpcTarget {
   }
 
   /** §6, §9.4. `cancel` is a write (§8.7), so a stale ref is `fenced`. */
-  cancel(operationId: unknown): Promise<CommandInfo> {
+  cancel(operationId: JsonValue): Promise<CommandInfo> {
     return guard(this.#connection.calls, () =>
       this.#target.cancel(asOperationId(operationId)),
     );

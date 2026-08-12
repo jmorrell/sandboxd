@@ -69,26 +69,16 @@ export function requireCommandRow(db: DatabaseSync, commandId: string): CommandR
  * `argv_json`, `env_names_json`, `cwd`.
  */
 export function toCommandInfo(row: CommandRow): CommandInfo {
-  const info: {
-    commandId: string;
-    sessionId: string;
-    state: CommandRow["state"];
-    exitCode?: number;
-    reasonCode?: CommandRow["reason_code"];
-    cancelCause?: CommandRow["cancel_cause"];
-    createdAt: number;
-    startedAt?: number;
-    endedAt?: number;
-  } = {
+  const info = {
     commandId: row.command_id,
     sessionId: row.session_id,
     state: row.state,
+    exitCode: row.exit_code ?? undefined,
+    reasonCode: row.reason_code ?? undefined,
+    cancelCause: row.cancel_cause ?? undefined,
     createdAt: row.created_at,
-  };
-  if (row.exit_code !== null) info.exitCode = row.exit_code;
-  if (row.reason_code !== null) info.reasonCode = row.reason_code;
-  if (row.cancel_cause !== null) info.cancelCause = row.cancel_cause;
-  if (row.started_at !== null) info.startedAt = row.started_at;
-  if (row.ended_at !== null) info.endedAt = row.ended_at;
+    startedAt: row.started_at ?? undefined,
+    endedAt: row.ended_at ?? undefined,
+  } satisfies Parameters<typeof CommandInfoSchema.parse>[0];
   return CommandInfoSchema.parse(info);
 }

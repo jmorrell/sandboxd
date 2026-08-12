@@ -54,7 +54,7 @@
  * the authority it used to hold.
  */
 
-import type { Permission, PermissionPolicy, SandboxState } from "@sandboxd/protocol";
+import type { Permission, SandboxState } from "@sandboxd/protocol";
 import {
   READ_ONLY_PERMISSIONS,
   WRITE_PERMISSIONS,

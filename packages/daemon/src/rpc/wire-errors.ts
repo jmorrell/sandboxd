@@ -96,9 +96,9 @@ export function opaqueRpcError(): SandboxdRpcError {
  * error) collapses to `backend-failure`: §6.1 forbids raw messages, and
  * guessing a more specific code from an unknown throw would be a lie.
  */
-export function toRpcError(thrown: unknown): SandboxdRpcError {
-  if (thrown instanceof SandboxdRpcError) return thrown;
-  if (thrown instanceof SandboxdException) return new SandboxdRpcError(thrown.wire);
+export function toRpcError(cause: unknown): SandboxdRpcError {
+  if (cause instanceof SandboxdRpcError) return cause;
+  if (cause instanceof SandboxdException) return new SandboxdRpcError(cause.wire);
   return opaqueRpcError();
 }
 
@@ -160,7 +160,7 @@ export function sanitizeOutgoingError(error: Error): Error {
   if (error instanceof SandboxdRpcError) return bareWireError(error.wire);
   // Defence in depth: a message that already *is* a valid wire error (for
   // instance one that crossed a nested session) is preserved; nothing else is.
-  const decoded = typeof error.message === "string" ? decodeWireError(error.message) : null;
+  const decoded = decodeWireError(error.message);
   if (decoded !== null) return bareWireError(decoded);
   return bareWireError(opaqueRpcError().wire);
 }

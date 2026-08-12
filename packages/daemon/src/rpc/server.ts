@@ -174,7 +174,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
     // that surface (send/close/addEventListener), which is why no adapter is
     // needed here.
     new RpcSession(
-      new WebSocketTransport(socket as unknown as WebSocket),
+      new WebSocketTransport(toCapnWebSocket(socket)),
       new BootstrapTarget(options.context, connection),
       {
         limits: { maxMessageSize: maxMessageBytes },
@@ -192,7 +192,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
     listen: options.listen,
     connectionCount: () => sockets.size,
     close: async () => {
-      for (const socket of [...sockets]) {
+      for (const socket of sockets) {
         try {
           socket.close(1001, "daemon shutting down");
         } catch {
@@ -205,6 +205,12 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
       if (options.listen.kind === "unix") removeSocketFile(options.listen.socketPath);
     },
   };
+}
+
+/** `ws` implements the browser WebSocket surface Cap'n Web consumes. Its
+ * typings omit only `dispatchEvent`, which Cap'n Web does not call. */
+function toCapnWebSocket(socket: NodeWebSocket): WebSocket {
+  return Object.assign(socket, { dispatchEvent: (_event: Event): boolean => true }) as WebSocket;
 }
 
 function rejectUpgrade(socket: Socket, status: number, reason: string): void {
@@ -244,7 +250,9 @@ async function listen(server: Server, target: RpcListen): Promise<string> {
     });
   });
   const bound = server.address();
-  const actualPort = typeof bound === "object" && bound !== null ? bound.port : port;
+  const actualPort = bound !== null && bound !== "" && bound instanceof Object && Object.hasOwn(bound, "port")
+    ? (bound as { port: number }).port
+    : port;
   return `${host}:${actualPort}`;
 }
 

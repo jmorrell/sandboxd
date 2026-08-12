@@ -349,7 +349,7 @@ export class CommandSpool {
   }
 
   flushAll(): void {
-    for (const commandId of [...this.#pending.keys()]) this.flush(commandId);
+    for (const commandId of this.#pending.keys()) this.flush(commandId);
   }
 
   /**

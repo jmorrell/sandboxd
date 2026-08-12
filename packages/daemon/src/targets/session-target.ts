@@ -80,6 +80,14 @@ export interface SessionTargetState {
   readonly refGeneration: number;
 }
 
+interface DestroyTargetRequest {
+  ownerId: string;
+  sessionId: string;
+  operationId: string;
+  fencingGeneration: number;
+  discardWorkspace?: boolean;
+}
+
 function validOperationId(operationId: string): string {
   const parsed = OperationIdSchema.safeParse(operationId);
   if (!parsed.success) {
@@ -197,15 +205,16 @@ export class SessionTarget {
     discardWorkspace?: boolean;
   }): Promise<DestroyResult> {
     this.#require(SESSION_PERMISSIONS.destroy);
-    return this.#ctx.service.destroy({
+    const destroyRequest: DestroyTargetRequest = {
       ownerId: this.#state.ownerId,
       sessionId: this.#state.sessionId,
       operationId: validOperationId(request.operationId),
       fencingGeneration: this.#state.refGeneration,
-      ...(request.discardWorkspace === undefined
-        ? {}
-        : { discardWorkspace: request.discardWorkspace }),
-    });
+    };
+    if (request.discardWorkspace !== undefined) {
+      destroyRequest.discardWorkspace = request.discardWorkspace;
+    }
+    return this.#ctx.service.destroy(destroyRequest);
   }
 
   /** §6: `exec(req: ExecRequest)`. §9.1's bounds are the protocol schema's. */

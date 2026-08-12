@@ -213,7 +213,7 @@ function ownerMatches(a: string, b: string): boolean {
  */
 export function resolveRef(
   db: DatabaseSync,
-  refString: unknown,
+  refString: string,
   ownerId: string,
   now: number,
 ): ResolvedRef {
