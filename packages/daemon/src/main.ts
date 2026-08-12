@@ -48,7 +48,12 @@ import type { RpcContext } from "./rpc/targets.js";
 import { SandboxService } from "./sandboxes/service.js";
 import { SessionMutex } from "./sessions/mutex.js";
 import { WorkspaceService } from "./workspaces/service.js";
-import { SANDBOXD_ATTRIBUTES, SpanKind, withWideSpan } from "./telemetry/index.js";
+import {
+  SANDBOXD_ATTRIBUTES,
+  SpanKind,
+  registerDaemonStateMetrics,
+  withWideSpan,
+} from "./telemetry/index.js";
 import type { TelemetryRuntime } from "./telemetry/index.js";
 import { startTelemetryFromEnvironment } from "./telemetry/runtime.js";
 
@@ -171,6 +176,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
 
   let recovery: ReconcileReport | null = null;
   let rpc: RpcServerHandle | null = null;
+  let disposeStateMetrics: (() => void) | null = null;
   let stopped = false;
   const maintenanceReconciler = new Reconciler({ journal, backend, clock, config, faults });
   const maintenance = new MaintenanceLoop({
@@ -222,6 +228,13 @@ export function createDaemon(options: DaemonOptions): Daemon {
           grant,
         };
         rpc = await startRpcServer({ context, clock, listen });
+        if (options.telemetryRuntime?.enabled === true) {
+          disposeStateMetrics = registerDaemonStateMetrics({
+            journal,
+            connectionCount: () => rpc?.connectionCount() ?? 0,
+            inFlightCallCount: () => rpc?.inFlightCallCount() ?? 0,
+          });
+        }
         span.setAttribute("sandboxd.rpc.address_kind", listen.kind);
         return daemon;
       });
@@ -239,6 +252,8 @@ export function createDaemon(options: DaemonOptions): Daemon {
         }, async () => {
           if (rpc !== null) await rpc.close();
           await maintenance.stop();
+          disposeStateMetrics?.();
+          disposeStateMetrics = null;
           commands.close();
           journal.close();
         });

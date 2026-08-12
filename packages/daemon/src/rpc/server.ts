@@ -84,6 +84,7 @@ export interface RpcServerHandle {
   readonly address: string;
   readonly listen: RpcListen;
   connectionCount(): number;
+  inFlightCallCount(): number;
   close(): Promise<void>;
 }
 
@@ -138,6 +139,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes });
   const sockets = new Set<NodeWebSocket>();
+  const callLimiters = new Map<NodeWebSocket, CallLimiter>();
 
   httpServer.on("upgrade", (request, socket: Socket, head) => {
     if (hasOrigin(request)) {
@@ -166,8 +168,10 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
       calls: new CallLimiter(options.maxInFlightCalls ?? MAX_IN_FLIGHT_CALLS),
       telemetry: new RpcSessionTelemetry(options.listen.kind, options.clock),
     };
+    callLimiters.set(socket, connection.calls);
     const closeTelemetry = (): void => {
       sockets.delete(socket);
+      callLimiters.delete(socket);
       connection.telemetry.end({
         inFlight: connection.calls.inFlight,
         peak: connection.calls.peak,
@@ -199,6 +203,10 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
     address,
     listen: options.listen,
     connectionCount: () => sockets.size,
+    inFlightCallCount: () => [...callLimiters.values()].reduce(
+      (total, limiter) => total + limiter.inFlight,
+      0,
+    ),
     close: async () => {
       for (const socket of sockets) {
         try {
@@ -208,6 +216,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
         }
       }
       sockets.clear();
+      callLimiters.clear();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       if (options.listen.kind === "unix") removeSocketFile(options.listen.socketPath);
