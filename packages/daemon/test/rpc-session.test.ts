@@ -93,7 +93,7 @@ describe("authenticate (§12, §6.2)", () => {
       create(request: { operationId?: string }): Promise<unknown>;
     };
     // `create` is not on the bootstrap: it needs a live capability.
-    expect(await codeOf(bootstrap["create"]!({}))).toBe("backend-failure");
+    expect(() => bootstrap["create"]!({})).toThrow(TypeError);
   });
 });
 
@@ -221,10 +221,10 @@ describe("session lifecycle over the wire (§6)", () => {
       preview(): Promise<unknown>;
     };
 
-    // §6.4 reports preview as unsupported; calling it is an opaque backend
-    // failure, never a silently weaker approximation (§3.1 [TL-1]).
+    // §6.4 reports preview as unsupported, and the client does not fabricate
+    // an RPC method for it (§3.1 [TL-1]).
     for (const method of ["preview"]) {
-      expect(await codeOf(session.preview()), method).toBe("backend-failure");
+      expect(() => session.preview(), method).toThrow(TypeError);
     }
     // `startCommand` is served now (step 5a), so it validates its argument instead.
     expect(await codeOf(session.startCommand({ operationId: "op-bad", argv: ["\0"] }))).toBe(
@@ -436,24 +436,14 @@ describe("error sanitization (§6.1)", () => {
     expect(error.message).not.toMatch(/sqlite|database|closed|Users/iu);
   });
 
-  it("turns an unknown method into an opaque backend-failure, not a crash", async () => {
+  it("does not fabricate unknown client methods", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const anything = ctl as typeof ctl & {
       definitelyNotAMethod(): Promise<unknown>;
     };
 
-    let thrown: unknown;
-    try {
-      await anything["definitelyNotAMethod"]!();
-    } catch (error) {
-      thrown = error;
-    }
-    expect(JSON.parse((thrown as Error).message)).toEqual({
-      code: "backend-failure",
-      message: "The backend failed to complete the request.",
-      retryable: true,
-    });
+    expect(() => anything["definitelyNotAMethod"]!()).toThrow(TypeError);
     // The connection is still usable afterwards.
     expect(await ctl.capabilities()).toBeDefined();
   });
