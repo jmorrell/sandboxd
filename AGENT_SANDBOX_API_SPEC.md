@@ -46,7 +46,7 @@ interface SandboxControl {
 
 interface ListSandboxesRequest {
   repository?: string;
-  /** Tentative pending comparison with another provider API. */
+  /** Tentative sandboxd-owned discovery metadata. */
   labels?: Record<string, string>;
   states?: SandboxState[];
 }
@@ -56,7 +56,7 @@ interface SandboxSummary {
   displayName: string;
   description: string;
   repository?: string;
-  /** Tentative pending comparison with another provider API. */
+  /** Tentative sandboxd-owned discovery metadata. */
   labels?: Record<string, string>;
   state: SandboxState;
   createdAt: number;
@@ -89,7 +89,7 @@ interface SandboxMetadataRequest {
   operationId: string;
   description: string;
   repository?: string;
-  /** Tentative pending comparison with another provider API. */
+  /** Tentative sandboxd-owned discovery metadata. */
   labels?: Record<string, string>;
 }
 
@@ -117,10 +117,12 @@ filterable facts such as `runtime=node`, `framework=wrangler`, or
 `browser=none` without parsing prose. They must not contain secrets or become
 executable configuration.
 
-The exact label schema, limits, replacement/merge behavior, and list-filter
-semantics are deliberately **tentative** until at least one more provider API
-has been reviewed. First-class `description` and `repository` remain decided;
-labels do not replace either one.
+Daytona supports native labels, while Tensorlake does not expose an equivalent
+in its documented sandbox metadata. If adopted, labels are therefore
+sandboxd-owned metadata rather than a required backend primitive. The exact
+schema, limits, replacement/merge behavior, and list-filter semantics remain
+**tentative** pending an explicit API decision. First-class `description` and
+`repository` remain decided; labels do not replace either one.
 
 ## 3. Commands and reconnection
 
@@ -151,7 +153,7 @@ interface ListCommandsRequest {
 
 `StartedCommand` is one atomic creation response, not another remote object:
 
-- `command` is the live capability used for `inspect`, `wait`, `events`, and
+- `command` is the live capability used for `inspect`, `wait`, output, and
   `cancel`;
 - `commandRef` is the durable reference for restoration by a later process;
 - `info` is the initial durable state without another round trip.
@@ -162,17 +164,48 @@ unbounded response. It returns metadata rather than command capabilities; the
 session capability supplies authority when the caller subsequently invokes
 `command(commandId)`.
 
-The `Command` interface and the existing durable, cursor-based `CommandEvent`
-stream remain unchanged:
+Command identity, discovery, terminal state, cancellation, and mutation
+idempotency are durable control-plane concerns. Command output is telemetry,
+not a system of record. The portable API provides an authoritative retained
+snapshot plus a best-effort low-latency stream:
 
 ```ts
 interface Command {
   inspect(): Promise<CommandInfo>;
   wait(): Promise<CommandInfo>;
-  events(req: { after: number }): Promise<ReadableStream<CommandEvent>>;
+  readOutput(req?: { maxBytes?: number }): Promise<CommandOutput>;
+  followOutput(): Promise<ReadableStream<CommandOutputEvent>>;
   cancel(operationId: string): Promise<CommandInfo>;
 }
+
+interface CommandOutput {
+  stdout: string;
+  stderr: string;
+  retention: "complete" | "truncated" | "unknown";
+}
+
+type CommandOutputEvent =
+  | { kind: "stdout"; text: string }
+  | { kind: "stderr"; text: string };
 ```
+
+`readOutput` is the authoritative currently retained view and is bounded by
+sandboxd policy even when the caller requests a larger `maxBytes`. The
+`retention` field distinguishes known completeness, known truncation, and a
+backend that does not expose its retention boundary.
+
+`followOutput` is a convenience for responsive clients. Across disconnection,
+provider failure, or control-plane restart it may omit or repeat text. A client
+reconnecting to a command, or observing that it became terminal, calls
+`readOutput` again rather than concatenating subscriptions and assuming
+exactly-once delivery. Terminal outcome belongs to `CommandInfo`, not to an
+output event.
+
+The portable contract deliberately does not promise contiguous sequence
+numbers, cursor resumption, byte-for-byte fidelity, persistence before
+publication, or stable cross-stream ordering. The smol backend may retain its
+exact durable event spool internally; that is an implementation advantage, not
+a requirement imposed on cloud backends.
 
 ## 4. Workspace and installed tools
 
@@ -243,12 +276,12 @@ is not part of this agent-discovery revision.
 ## 7. Exposed ports
 
 Replace the application-specific `preview` vocabulary with `exposePort`
-vocabulary. The mechanism publishes a guest TCP port on a daemon-allocated
-host loopback port; it is not inherently a web preview.
+vocabulary. The portable result is an HTTPS endpoint, not a host-loopback port
+mapping. It is not inherently a web preview.
 
-Port mappings are fixed when smolvm creates the machine, so the creation
-request uses an action name while the session exposes an accessor for the
-already-created mapping:
+The creation request uses an action name because a backend may require ports to
+be declared when it creates the sandbox. The session exposes an accessor for
+the resulting endpoint:
 
 ```ts
 interface CreateSandboxRequest {
@@ -264,18 +297,28 @@ interface SandboxSession {
 interface ExposedPort {
   displayName: string;
   guestPort: 8787;
-  localPort: number;
-  localUrl: string;
-  access: "loopback-unauthenticated";
-  protocols: Array<"http" | "websocket" | "tcp">;
+  url: string;
+  access: "sandboxd-authenticated" | "provider-authenticated" | "public";
+  protocols: Array<"http" | "websocket">;
 }
 ```
 
 The plural `exposePorts` leaves room for more than one daemon-approved port in
 a later protocol. Milestone one continues to permit only guest port 8787 and
-at most one entry. `exposedPort` is deliberately not named `exposePort`: a verb
-on an existing session would imply that a new mapping can be added
-dynamically, which smolvm does not support.
+at most one entry. `exposedPort` is deliberately not named `exposePort`: the
+base contract does not imply that every backend can add a new mapping
+dynamically. Backend capabilities may advertise dynamic exposure separately.
+
+The preferred cloud result is a stable, sandboxd-owned HTTPS URL. The Worker
+authenticates the caller, proxies HTTP or WebSocket traffic to the provider,
+and supplies provider credentials without disclosing them to the agent. A
+backend-native authenticated URL or an explicitly public URL may be returned
+when policy calls for it. A local smol adapter may still use loopback
+internally, but loopback address and port are not part of the portable API.
+
+Raw TCP tunneling is backend-specific and is not advertised through
+`ExposedPort`. If it is needed later it should be a separate tunnel capability,
+not another interpretation of an HTTPS endpoint.
 
 Rename the existing protocol elements as follows:
 
@@ -291,7 +334,9 @@ can discover which accessor calls are valid without probing.
 
 Capability discovery may retain `ingress` as the technical category because
 it describes backend behavior, but user-facing methods and types use exposed
-port terminology.
+port terminology. It reports dynamic exposure, supported protocols, endpoint
+access modes, and any separate raw-tunnel support without changing the
+portable result shape.
 
 ## 8. Browser architecture deferred
 
@@ -303,10 +348,39 @@ screenshot support may use:
 - an external browser service.
 
 The exposed-port API is compatible with all three choices. It only makes a
-guest service reachable through host loopback and does not advertise browser,
-screenshot, authentication, or wake-on-request behavior.
+guest service reachable through an HTTPS endpoint and does not advertise
+browser, screenshot, or wake-on-request behavior.
 
-## 9. Possible subordinate capabilities
+## 9. Cloudflare Workers control plane
+
+The portable control plane is designed to run on Cloudflare Workers. A Durable
+Object coordinates each sandbox (or another equivalently narrow ownership
+unit) and durably stores:
+
+- sandbox and command metadata;
+- backend sandbox and process identifiers;
+- permissions and restored-reference state;
+- operation-ID deduplication and mutation outcomes; and
+- description, repository identity, labels if adopted, and activity times.
+
+Provider-owned output remains the normal source of truth for command
+telemetry. `readOutput` fetches the provider's retained view on demand, while
+`followOutput` transforms and streams the provider response directly to the
+caller. The Durable Object does not need to stay alive continuously draining a
+provider SSE or WebSocket connection after the caller disconnects.
+
+If durable audit logs become desirable, they are a distinct opt-in feature
+backed by suitable object storage. They do not strengthen the base command API
+or require every backend to emulate an exactly-once event journal.
+
+Caller-supplied `operationId` remains required for mutations. Cloud execution
+makes retries and uncertain responses more likely, so adapters must use a
+provider idempotency key, a sandboxd-assigned managed-process identity, or a
+small guest launcher where necessary to close command-launch ambiguity. If a
+backend cannot provide the guarantee truthfully, capability discovery must
+report that limitation rather than silently allowing duplicate execution.
+
+## 10. Possible subordinate capabilities
 
 The session interface may eventually be divided into cohesive subordinate
 capabilities rather than accumulating every method on one object:
@@ -327,17 +401,23 @@ structural and keeping derived capabilities no more powerful than their
 parent.
 
 This grouping is a future design option, not part of the current proposed API
-revision. The next provider comparison should inform whether the additional
-objects improve agent ergonomics enough to justify the extra indirection.
+revision. Daytona favors subordinate process and filesystem services, while
+Tensorlake places most runtime operations directly on its sandbox handle. The
+evidence is mixed, so keep `SandboxSession` flat until a concrete authority
+attenuation or ergonomics requirement justifies the extra objects.
 
-## 10. Proposed implementation order
+## 11. Proposed implementation order
 
-1. Remove `exec`, rename `CreatedCommand` to `StartedCommand`, and add
+1. Replace cursor-based public command events with `readOutput` and
+   `followOutput`, retaining the exact smol spool behind the adapter.
+2. Remove `exec`, rename `CreatedCommand` to `StartedCommand`, and add
    `listCommands` with permission and response-bound tests.
-2. Add durable sandbox description/repository metadata and journal migration.
-3. Add authenticated `list` and `open`, including ownership, filtering, and
-   last-activity ordering tests. Keep labels tentative until the provider API
-   comparison is complete.
-4. Rename preview protocol fields and methods to exposed-port terminology.
-5. Update the client, test CLI, acceptance map, and `SPEC.md` once the revised
+3. Add durable sandbox description/repository metadata and journal migration.
+4. Add authenticated `list` and `open`, including ownership, filtering, and
+   last-activity ordering tests. Resolve the remaining label schema decision.
+5. Replace preview and loopback fields with the exposed-port HTTPS endpoint
+   contract, then implement the authenticated Worker proxy boundary.
+6. Separate Durable Object control-plane persistence from provider-owned
+   command output in the cloud adapter architecture.
+7. Update the client, test CLI, acceptance map, and `SPEC.md` once the revised
    interface is implemented.
