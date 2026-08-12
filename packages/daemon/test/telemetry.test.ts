@@ -169,6 +169,13 @@ describe("RPC wide spans", () => {
       "sandboxd.error.retryable": false,
       "sandboxd.rpc.outcome": "failed",
     });
-    expect(JSON.stringify(span)).not.toContain("secret grant value");
+    expect(JSON.stringify({
+      attributes: span?.attributes,
+      events: span?.events,
+      links: span?.links,
+      name: span?.name,
+      resource: span?.resource.attributes,
+      status: span?.status,
+    })).not.toContain("secret grant value");
   });
 });
