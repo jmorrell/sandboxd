@@ -406,7 +406,40 @@ Tensorlake places most runtime operations directly on its sandbox handle. The
 evidence is mixed, so keep `SandboxSession` flat until a concrete authority
 attenuation or ergonomics requirement justifies the extra objects.
 
-## 11. Proposed implementation order
+## 11. Verification strategy
+
+The portable contract is tested independently of any one provider. The same
+adapter-conformance scenarios run first against the deterministic fake backend
+and then, behind an explicit integration gate, against the Smol backend. Future
+cloud adapters join that suite before their behavior is considered portable.
+
+The quality pipeline is layered so inexpensive, deterministic failures surface
+before live infrastructure is involved:
+
+1. TypeScript compilation and Oxlint with the anti-slop rules enabled;
+2. deterministic unit and protocol contract tests;
+3. property and model tests for permissions, lifecycle transitions,
+   idempotency, and bounded concurrency;
+4. the shared fake-provider conformance suite;
+5. opt-in live Smol conformance and integration tests; and
+6. scheduled mutation and soak runs.
+
+Fault injection uses named, deterministic failure points rather than timing or
+random process interruption. Concurrency tests assert observable invariants
+under controlled interleavings. Property tests print their seed and shrunk
+counterexample on failure so a CI failure can be replayed exactly.
+
+Mutation testing is a scheduled confidence check, not part of the fast local
+gate. It runs Stryker only inside a disposable repository copy; mutation must
+never rewrite the developer's working tree. A survived mutant identifies a
+missing assertion or an intentionally equivalent change that should be
+reviewed, rather than redefining the runtime contract.
+
+Soak tests likewise remain opt-in and scheduled. They repeat bounded lifecycle,
+retry, cancellation, and cleanup journeys and must use the fake backend unless
+a job explicitly opts into disposable live infrastructure.
+
+## 12. Proposed implementation order
 
 1. Replace cursor-based public command events with `readOutput` and
    `followOutput`, retaining the exact smol spool behind the adapter.
