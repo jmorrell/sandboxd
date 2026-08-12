@@ -10,10 +10,7 @@ export interface JsonObject {
 }
 
 /** Parse a `*_json` column, treating SQL NULL as `null`. */
-export function parseJsonColumn(value: unknown): JsonValue {
+export function parseJsonColumn(value: string | null | undefined): JsonValue {
   if (value === null || value === undefined) return null;
-  if (typeof value !== "string") {
-    throw new TypeError("journal JSON column was not TEXT");
-  }
   return JSON.parse(value) as JsonValue;
 }

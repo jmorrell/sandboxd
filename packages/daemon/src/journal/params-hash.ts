@@ -47,36 +47,39 @@ function encodeString(value: string): string {
   return JSON.stringify(value);
 }
 
-function encode(value: unknown, seen: Set<object>): string {
+function encode<T>(value: T, seen: Set<object>): string {
   if (value === null) return "null";
 
-  switch (typeof value) {
-    case "boolean":
-      return value ? "true" : "false";
-    case "number":
+  const tag = Object.prototype.toString.call(value);
+  switch (tag) {
+    case "[object Boolean]":
+      return value === true ? "true" : "false";
+    case "[object Number]": {
       // NaN/±Infinity have no JSON form; -0 canonicalizes to 0 via
       // JSON.stringify, which is what we want (they compare equal).
-      if (!Number.isFinite(value)) reject("non-finite number");
-      return JSON.stringify(value);
-    case "string":
-      return encodeString(value);
-    case "undefined":
+      const number = Number(value);
+      if (!Number.isFinite(number)) reject("non-finite number");
+      return JSON.stringify(number);
+    }
+    case "[object String]":
+      return encodeString(String(value));
+    case "[object Undefined]":
       reject("undefined is not a canonical JSON value");
       break;
-    case "bigint":
+    case "[object BigInt]":
       reject("bigint is not a canonical JSON value");
       break;
-    case "function":
+    case "[object Function]":
       reject("function is not a canonical JSON value");
       break;
-    case "symbol":
+    case "[object Symbol]":
       reject("symbol is not a canonical JSON value");
       break;
     default:
       break;
   }
 
-  const object = value as object;
+  const object = Object(value);
 
   if (object instanceof Uint8Array) {
     return `{${encodeString(BYTES_TAG)}:${encodeString(Buffer.from(object).toString("base64"))}}`;
@@ -90,7 +93,7 @@ function encode(value: unknown, seen: Set<object>): string {
   let encoded: string;
   if (Array.isArray(object)) {
     const parts: string[] = [];
-    for (const element of object) {
+    for (const element of object as never[]) {
       // A hole or an explicit `undefined` would stringify to `null` and make
       // two different inputs hash alike. Reject instead.
       if (element === undefined) reject("undefined array element");
@@ -102,7 +105,7 @@ function encode(value: unknown, seen: Set<object>): string {
     if (prototype !== Object.prototype && prototype !== null) {
       reject("only plain objects are canonicalizable");
     }
-    const record = object as Record<string, unknown>;
+    const record = object as Record<string, never>;
     const keys = Object.keys(record).sort();
     if (keys.length === 1 && keys[0] === BYTES_TAG) {
       // Would be indistinguishable from an encoded Uint8Array.
@@ -130,7 +133,7 @@ function encode(value: unknown, seen: Set<object>): string {
  * (bigint, symbol, function, class instance, Date, Map, Set, non-finite
  * number, cycle) rejected with `invalid-argument`.
  */
-export function canonicalJson(value: unknown): string {
+export function canonicalJson<T>(value: T): string {
   if (value === undefined) reject("undefined params");
   return encode(value, new Set<object>());
 }
@@ -142,7 +145,7 @@ export function canonicalJson(value: unknown): string {
  * (§8.1). Callers therefore pass the full parameter object here and nothing
  * else — hashing is the only thing that touches values.
  */
-export function hashParams(params: unknown): string {
+export function hashParams<T>(params: T): string {
   return createHash("sha256").update(canonicalJson(params), "utf8").digest("hex");
 }
 

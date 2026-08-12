@@ -260,7 +260,7 @@ export interface RunOperationSpec<TRecord extends JsonValue, TValue = TRecord> {
    * persists or forwards them, which is what keeps exec env *values* out of
    * the journal (§8.1 [rev-8]).
    */
-  readonly params: unknown;
+  readonly params: JsonValue;
   /**
    * The generation the caller's ref carries. `null` skips the fencing check
    * (only legitimate when no sandbox row exists yet, i.e. `create`).
@@ -362,27 +362,28 @@ const TERMINAL_OPERATION_STATE_SET: ReadonlySet<string> = new Set([
 interface FailureRecord {
   readonly code: ErrorCode;
   readonly internalReason?: string;
-  readonly details?: Record<string, unknown>;
+  readonly details?: SandboxdError["details"];
 }
+
+type MutableFailureRecord = {
+  code: ErrorCode;
+  internalReason?: string;
+  details?: SandboxdError["details"];
+};
 
 /** `createSandboxdError` with the code narrowed at runtime rather than by types. */
-const createWireError = createSandboxdError as unknown as (
+const createWireError = createSandboxdError as (
   code: ErrorCode,
-  init?: { details?: Record<string, unknown>; retryable?: boolean },
+  init?: { details?: SandboxdError["details"]; retryable?: boolean },
 ) => SandboxdError;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function wireErrorFrom(
   code: ErrorCode,
-  details: Record<string, unknown> | undefined,
+  details: SandboxdError["details"] | undefined,
   artifactsExpired: boolean,
 ): SandboxdError {
-  const merged: Record<string, unknown> = { ...(details ?? {}) };
-  if (artifactsExpired) merged["artifactsExpired"] = true;
-  const init = Object.keys(merged).length > 0 ? { details: merged } : undefined;
+  const merged = artifactsExpired ? { ...details, artifactsExpired: true as const } : details;
+  const init = merged === undefined ? undefined : { details: merged };
   try {
     return createWireError(code, init);
   } catch {
@@ -399,11 +400,7 @@ function wireErrorFrom(
 }
 
 /** Turn any thrown value into a sanitized, persistable failure record. */
-function classifyEffectFailure(error: unknown): {
-  state: Extract<TerminalOperationState, "failed" | "outcome-unknown">;
-  record: FailureRecord;
-  exception: SandboxdException;
-} {
+function classifyEffectFailure<T>(error: T) {
   if (error instanceof UnknownOutcomeError) {
     const wire = createSandboxdError("outcome-unknown");
     return {
@@ -418,13 +415,9 @@ function classifyEffectFailure(error: unknown): {
   }
 
   if (error instanceof SandboxdException) {
-    const record: FailureRecord = {
-      code: error.wire.code,
-      ...(error.internalReason === undefined ? {} : { internalReason: error.internalReason }),
-      ...(error.wire.details === undefined
-        ? {}
-        : { details: error.wire.details as Record<string, unknown> }),
-    };
+    const record: MutableFailureRecord = { code: error.wire.code };
+    if (error.internalReason !== undefined) record.internalReason = error.internalReason;
+    if (error.wire.details !== undefined) record.details = error.wire.details;
     return { state: "failed", record, exception: error };
   }
 
@@ -510,12 +503,12 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
       ) as TRecord;
       return { kind: "replay-operation", state, record, failureRecord: undefined };
     }
-    const parsed: unknown = existing.result_json === null ? null : JSON.parse(existing.result_json);
     return {
       kind: "replay-operation",
       state,
       record: null as TRecord,
-      failureRecord: isRecord(parsed) ? (parsed as unknown as FailureRecord) : undefined,
+      failureRecord:
+        existing.result_json === null ? undefined : (JSON.parse(existing.result_json) as FailureRecord),
     };
   }
 
@@ -648,7 +641,7 @@ async function runLocked<TRecord extends JsonValue, TValue>(
     }
     const value =
       spec.materialize === undefined
-        ? (admission.record as unknown as TValue)
+        ? (admission.record as TValue)
         : await spec.materialize(admission.record, {
             ...identity,
             journal,
@@ -674,7 +667,7 @@ async function runLocked<TRecord extends JsonValue, TValue>(
   } catch (error) {
     // A crash point models daemon death: no resolve transaction is written,
     // and the operation row stays `running` for §8.4's recovery.
-    if (isInjectedCrash(error)) throw error;
+    if (error instanceof Error && isInjectedCrash(error)) throw error;
     throw resolveFailure(env, spec, identity, error);
   }
 
@@ -688,7 +681,7 @@ async function runLocked<TRecord extends JsonValue, TValue>(
     const persisted = outcome?.record === undefined ? record : outcome.record;
     value =
       outcome === undefined || outcome === null
-        ? (persisted as unknown as TValue)
+        ? (persisted as TValue)
         : outcome.value;
     db.prepare(UPDATE_OPERATION_TERMINAL).run(
       "succeeded",
@@ -708,11 +701,11 @@ async function runLocked<TRecord extends JsonValue, TValue>(
 }
 
 /** Resolve transaction for a failed effect, then hand back what to throw. */
-function resolveFailure<TRecord extends JsonValue, TValue>(
+function resolveFailure<TRecord extends JsonValue, TValue, TError>(
   env: OperationEnv,
   spec: RunOperationSpec<TRecord, TValue>,
   identity: OperationIdentity,
-  error: unknown,
+  error: TError,
 ): Error {
   const { journal, clock, faults } = env;
   const classified = classifyEffectFailure(error);

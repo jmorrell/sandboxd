@@ -25,7 +25,7 @@ export class InjectedCrashError extends Error {
   }
 }
 
-export function isInjectedCrash(value: unknown): value is InjectedCrashError {
+export function isInjectedCrash(value: Error): value is InjectedCrashError {
   return value instanceof InjectedCrashError;
 }
 

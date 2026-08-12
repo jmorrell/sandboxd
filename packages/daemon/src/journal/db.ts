@@ -246,7 +246,7 @@ export interface PruneAccounting {
 // Journal
 // --------------------------------------------------------------------------
 
-type Row = Record<string, unknown>;
+type Row = Record<string, import("../json.js").JsonValue>;
 
 export class Journal {
   readonly #db: DatabaseSync;

@@ -53,7 +53,7 @@ export function withDeadline<T>(
         clock.clearTimer(timer);
         resolve(value);
       },
-      (error: unknown) => {
+      (error) => {
         if (settled) return;
         settled = true;
         clock.clearTimer(timer);
