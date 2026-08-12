@@ -36,6 +36,7 @@ import { CommandService } from "./commands/service.js";
 import { INLINE_SHIM, SHIM_TEXT } from "./commands/shim.js";
 import { CommandSpool } from "./commands/spool.js";
 import { Journal } from "./journal/db.js";
+import { PINNED_IMAGE_PATTERN } from "./images/reference.js";
 import { MaintenanceLoop } from "./maintenance.js";
 import { CryptoIdSource } from "./sandboxes/naming.js";
 import type { ReconcileReport } from "./recovery/reconcile.js";
@@ -50,7 +51,7 @@ import { WorkspaceService } from "./workspaces/service.js";
 
 /** §6.2: the default listener path inside the state root. */
 export const RPC_SOCKET_FILENAME = "rpc.sock";
-export const PINNED_IMAGE_PATTERN = /^[^\s@]+@sha256:[0-9a-f]{64}$/u;
+export { PINNED_IMAGE_PATTERN } from "./images/reference.js";
 
 /**
  * Which backend to construct. Production defaults to `smol-local`; the fake

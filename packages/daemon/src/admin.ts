@@ -25,6 +25,11 @@ import { parseArgs } from "node:util";
 
 import { SystemClock } from "./clock.js";
 import { Journal } from "./journal/db.js";
+import {
+  prepareRepositoryImage,
+  type ImagePlatform,
+  type PreparedRepositoryImage,
+} from "./images/prepare.js";
 import { advanceFence } from "./refs/permissions.js";
 import { SessionMutex } from "./sessions/mutex.js";
 
@@ -33,13 +38,21 @@ export interface AdminResult {
   readonly output: unknown;
 }
 
+export interface AdminDependencies {
+  readonly prepareImage?: typeof prepareRepositoryImage;
+}
+
 export const ADMIN_USAGE = `sandboxd-admin <command> [options]
 
 Commands:
   fence-advance --session <sessionId>   Increment a sandbox's fencing generation (SPEC.md §8.7)
+  prepare-image --repository <path>     Build a trusted root Dockerfile and return its pinned OCI image
 
 Options:
-  --state-root <path>   Defaults to $SANDBOXD_STATE_ROOT or ~/.local/state/sandboxd
+  --state-root <path>         Defaults to $SANDBOXD_STATE_ROOT or ~/.local/state/sandboxd
+  --default-image <digest>    Pinned fallback used when the repository has no Dockerfile
+  --image-repository <name>   Registry repository to push a Dockerfile build (no tag/digest)
+  --platform <platform>       linux/amd64 or linux/arm64; defaults to the host architecture
 `;
 
 export function defaultStateRoot(): string {
@@ -53,13 +66,20 @@ export function defaultStateRoot(): string {
  * Run one admin command. Returns a result rather than exiting, so it is
  * testable; {@link main} is the thin process wrapper.
  */
-export async function runAdmin(argv: readonly string[]): Promise<AdminResult> {
+export async function runAdmin(
+  argv: readonly string[],
+  dependencies: AdminDependencies = {},
+): Promise<AdminResult> {
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
     options: {
       session: { type: "string" },
       "state-root": { type: "string" },
+      repository: { type: "string" },
+      "default-image": { type: "string" },
+      "image-repository": { type: "string" },
+      platform: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -67,6 +87,38 @@ export async function runAdmin(argv: readonly string[]): Promise<AdminResult> {
   const command = positionals[0];
   if (values.help === true || command === undefined) {
     return { ok: true, output: ADMIN_USAGE };
+  }
+
+  if (command === "prepare-image") {
+    const repositoryRoot = values.repository;
+    const defaultImage = values["default-image"] ?? process.env["SANDBOXD_MACHINE_IMAGE"];
+    if (typeof repositoryRoot !== "string" || repositoryRoot.length === 0) {
+      return { ok: false, output: { error: "prepare-image requires --repository <path>" } };
+    }
+    if (typeof defaultImage !== "string" || defaultImage.length === 0) {
+      return {
+        ok: false,
+        output: { error: "prepare-image requires --default-image or SANDBOXD_MACHINE_IMAGE" },
+      };
+    }
+    try {
+      const prepared: PreparedRepositoryImage = await (
+        dependencies.prepareImage ?? prepareRepositoryImage
+      )({
+        repositoryRoot,
+        defaultImage,
+        ...(values["image-repository"] === undefined
+          ? {}
+          : { imageRepository: values["image-repository"] }),
+        ...(values.platform === undefined ? {} : { platform: values.platform as ImagePlatform }),
+      });
+      return { ok: true, output: prepared };
+    } catch (error) {
+      return {
+        ok: false,
+        output: { error: error instanceof Error ? error.message : "image preparation failed" },
+      };
+    }
   }
 
   if (command !== "fence-advance") {
