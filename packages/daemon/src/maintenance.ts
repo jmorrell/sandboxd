@@ -13,6 +13,7 @@ import type { Journal } from "./journal/db.js";
 import { CheckpointIdSchema } from "@sandboxd/protocol";
 import type { DestroyResult } from "@sandboxd/protocol";
 import { performance } from "node:perf_hooks";
+import { ROOT_CONTEXT } from "@opentelemetry/api";
 import type { ReconcileReport } from "./recovery/reconcile.js";
 import { SANDBOXD_ATTRIBUTES, recordMaintenance, withWideSpan } from "./telemetry/index.js";
 
@@ -70,7 +71,7 @@ export class MaintenanceLoop {
   async #sweep(): Promise<void> {
     const startedAt = performance.now();
     try {
-      return await withWideSpan("sandboxd.maintenance", {}, async (span) => {
+      return await withWideSpan("sandboxd.maintenance", { parentContext: ROOT_CONTEXT }, async (span) => {
         const rows = this.#journal.queryAll<{ session_id: string }>(
           `SELECT session_id FROM sandboxes
             WHERE state IN ('ready', 'stopped') AND expires_at <= ?
