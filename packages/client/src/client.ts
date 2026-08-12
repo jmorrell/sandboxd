@@ -49,7 +49,7 @@ import {
   PROTOCOL_VERSION,
   decodeWireError,
 } from "@sandboxd/protocol";
-import { newWebSocketRpcSession } from "capnweb";
+import { RpcSession, type RpcStub } from "capnweb";
 
 // --------------------------------------------------------------------------
 // The served surface
@@ -209,6 +209,167 @@ export interface SandboxdConnection {
   close(): void;
 }
 
+type RemoteBootstrap = RpcStub<ClientBootstrap>;
+type RemoteControl = Awaited<ReturnType<RemoteBootstrap["authenticate"]>>;
+type RemoteCreatedSandbox = Awaited<ReturnType<RemoteControl["create"]>>;
+type RemoteSession = RemoteCreatedSandbox["session"];
+type RemoteStartedCommand = Awaited<ReturnType<RemoteSession["startCommand"]>>;
+type RemoteCommand = RemoteStartedCommand["command"];
+
+function wrapCommand(remote: RemoteCommand): ClientCommand {
+  return {
+    inspect: async () => remote.inspect(),
+    wait: async () => remote.wait(),
+    readOutput: async (request) => remote.readOutput(request),
+    followOutput: async () => {
+      const source = await remote.followOutput();
+      return new ReadableStream<CommandOutputEvent>({
+        start(controller) {
+          void source
+            .pipeTo(
+              new WritableStream<CommandOutputEvent>({
+                write(event) {
+                  controller.enqueue(event);
+                },
+                close() {
+                  controller.close();
+                },
+                abort(reason) {
+                  controller.error(reason);
+                },
+              }),
+            )
+            .catch((error: Error) => controller.error(error));
+        },
+      });
+    },
+    cancel: async (operationId) => remote.cancel(operationId),
+  };
+}
+
+function wrapSession(remote: RemoteSession): ClientSession {
+  return {
+    inspect: async () => remote.inspect(),
+    startCommand: async (request) => {
+      const started = await remote.startCommand(request);
+      return {
+        command: wrapCommand(started.command),
+        commandRef: started.commandRef,
+        info: started.info,
+      };
+    },
+    listCommands: async () => remote.listCommands(),
+    stop: async (operationId) => remote.stop(operationId),
+    start: async (operationId) => remote.start(operationId),
+    destroy: async (request) => remote.destroy(request),
+    command: async (commandId) => wrapCommand(await remote.command(commandId)),
+    putWorkspace: async (request, archive) => remote.putWorkspace(request, archive),
+    getWorkspace: async () => remote.getWorkspace(),
+    checkpointWorkspace: async (operationId) => remote.checkpointWorkspace(operationId),
+    restoreWorkspaceCheckpoint: async (operationId, checkpointId) =>
+      remote.restoreWorkspaceCheckpoint(operationId, checkpointId),
+    exposedPort: async (guestPort) => remote.exposedPort(guestPort),
+  };
+}
+
+function wrapControl(remote: RemoteControl): ClientControl {
+  return {
+    create: async (request) => {
+      const created = await remote.create(request);
+      return {
+        session: wrapSession(created.session),
+        sessionRef: created.sessionRef,
+        info: created.info,
+      };
+    },
+    restore: async (ref) => {
+      const target = await remote.restore(ref);
+      return target.kind === "session"
+        ? { kind: "session", session: wrapSession(target.session), info: target.info }
+        : { kind: "command", command: wrapCommand(target.command), info: target.info };
+    },
+    capabilities: async () => remote.capabilities(),
+  };
+}
+
+class NodeWebSocketTransport {
+  readonly encodingLevel = "string" as const;
+  readonly #socket: NodeWebSocket;
+  readonly #queue: string[] = [];
+  readonly #sendQueue: string[] = [];
+  #waiting: { resolve: (message: string) => void; reject: (error: Error) => void } | undefined;
+  #error: Error | undefined;
+
+  constructor(socket: NodeWebSocket) {
+    this.#socket = socket;
+    socket.on("open", () => this.#flushSends());
+    socket.on("message", (data) => this.#receive(data.toString()));
+    socket.on("error", (error) => this.#fail(error));
+    socket.on("close", (code, reason) =>
+      this.#fail(new Error(`Peer closed WebSocket: ${code} ${reason.toString()}`)),
+    );
+  }
+
+  send(message: string): void {
+    if (this.#socket.readyState === NodeWebSocket.CONNECTING) {
+      this.#sendQueue.push(message);
+      return;
+    }
+    try {
+      this.#socket.send(message);
+    } catch (error) {
+      this.#fail(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
+  }
+
+  receive(): Promise<string> {
+    const message = this.#queue.shift();
+    if (message !== undefined) return Promise.resolve(message);
+    if (this.#error !== undefined) return Promise.reject(this.#error);
+    return new Promise<string>((resolve, reject) => {
+      this.#waiting = { resolve, reject };
+    });
+  }
+
+  abort(reason: Error | string): void {
+    const message = reason instanceof Error ? reason.message : reason;
+    try {
+      this.#socket.close(3000, message.slice(0, 123));
+    } catch (error) {
+      this.#fail(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.#fail(reason instanceof Error ? reason : new Error(reason));
+  }
+
+  #receive(message: string): void {
+    if (this.#error !== undefined) return;
+    if (this.#waiting === undefined) {
+      this.#queue.push(message);
+      return;
+    }
+    const waiting = this.#waiting;
+    this.#waiting = undefined;
+    waiting.resolve(message);
+  }
+
+  #flushSends(): void {
+    while (this.#sendQueue.length > 0 && this.#error === undefined) {
+      const message = this.#sendQueue.shift();
+      if (message === undefined) return;
+      this.send(message);
+    }
+  }
+
+  #fail(error: Error): void {
+    if (this.#error !== undefined) return;
+    this.#error = error;
+    const waiting = this.#waiting;
+    this.#waiting = undefined;
+    waiting?.reject(error);
+  }
+}
+
 /** `ws` speaks `ws+unix:<path>:/` for Unix-socket listeners. */
 export function unixSocketUrl(socketPath: string): string {
   return `ws+unix:${socketPath}:/`;
@@ -217,23 +378,19 @@ export function unixSocketUrl(socketPath: string): string {
 export function connect(options: ConnectOptions = {}): SandboxdConnection {
   const url =
     options.url ?? unixSocketUrl(options.socketPath ?? defaultSocketPath());
-  // `ws`'s WebSocket implements the browser-style surface Cap'n Web needs
-  // (send/close/addEventListener); the cast bridges the two type packages,
-  // not two behaviours.
   const socket = new NodeWebSocket(url);
-  const rpcSocket = Object.assign(socket, {
-    dispatchEvent: (_event: Event): boolean => true,
-  });
-  const bootstrap = newWebSocketRpcSession<ClientBootstrap>(
-    rpcSocket,
-  );
-  const clientBootstrap = bootstrap as ClientBootstrap;
+  const transport = new NodeWebSocketTransport(socket);
+  const session = new RpcSession<ClientBootstrap>(transport);
+  const bootstrap = session.getRemoteMain();
+  const clientBootstrap: ClientBootstrap = {
+    authenticate: (grant: string) =>
+      typed(async () => wrapControl(await bootstrap.authenticate(grant))),
+  };
 
   return {
     url,
     bootstrap: clientBootstrap,
-    authenticate: (grant: string) =>
-      typed(async () => (await bootstrap.authenticate(grant)) as ClientControl),
+    authenticate: clientBootstrap.authenticate,
     capabilities: (control: ClientControl) =>
       typed(async () => {
         const raw = await control.capabilities();

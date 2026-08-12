@@ -399,8 +399,14 @@ function wireErrorFrom(
   }
 }
 
+interface ClassifiedEffectFailure {
+  readonly state: Extract<TerminalOperationState, "failed" | "outcome-unknown">;
+  readonly record: FailureRecord;
+  readonly exception: SandboxdException;
+}
+
 /** Turn any thrown value into a sanitized, persistable failure record. */
-function classifyEffectFailure<T>(error: T) {
+function classifyEffectFailure<T>(error: T): ClassifiedEffectFailure {
   if (error instanceof UnknownOutcomeError) {
     const wire = createSandboxdError("outcome-unknown");
     return {
@@ -597,10 +603,27 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
  * `InjectedCrashError` when a crash point is armed — the last of which
  * deliberately leaves the operation row exactly as a dead daemon would.
  */
-export async function runOperation<TRecord extends JsonValue, TValue = TRecord>(
+export function runOperation<TRecord extends JsonValue>(
+  env: OperationEnv,
+  spec: RunOperationSpec<TRecord, TRecord> & { readonly materialize?: undefined },
+): Promise<OperationOutcome<TRecord>>;
+export function runOperation<TRecord extends JsonValue, TValue>(
+  env: OperationEnv,
+  spec: RunOperationSpec<TRecord, TValue> & {
+    readonly materialize: NonNullable<RunOperationSpec<TRecord, TValue>["materialize"]>;
+  },
+): Promise<OperationOutcome<TValue>>;
+export function runOperation<TRecord extends JsonValue, TValue>(
   env: OperationEnv,
   spec: RunOperationSpec<TRecord, TValue>,
-): Promise<OperationOutcome<TValue>> {
+): Promise<OperationOutcome<TRecord | TValue>> {
+  return runOperationInternal(env, spec);
+}
+
+function runOperationInternal<TRecord extends JsonValue, TValue>(
+  env: OperationEnv,
+  spec: RunOperationSpec<TRecord, TValue>,
+): Promise<OperationOutcome<TRecord | TValue>> {
   const identity: OperationIdentity = {
     ownerId: spec.ownerId,
     operationId: spec.operationId,
@@ -622,7 +645,7 @@ async function runLocked<TRecord extends JsonValue, TValue>(
   env: OperationEnv,
   spec: RunOperationSpec<TRecord, TValue>,
   identity: OperationIdentity,
-): Promise<OperationOutcome<TValue>> {
+): Promise<OperationOutcome<TRecord | TValue>> {
   const { journal, clock, faults } = env;
 
   crash(faults, OPERATION_CRASH_POINTS.beforeAdmit, identity.kind);
@@ -639,15 +662,15 @@ async function runLocked<TRecord extends JsonValue, TValue>(
     if (admission.state !== "succeeded") {
       throw replayFailureException(admission.failureRecord, admission.state);
     }
-    const value =
-      spec.materialize === undefined
-        ? (admission.record as TValue)
-        : await spec.materialize(admission.record, {
-            ...identity,
-            journal,
-            clock,
-            replayed: true,
-          });
+    if (spec.materialize === undefined) {
+      return { value: admission.record, state: "succeeded", replayed: true };
+    }
+    const value = await spec.materialize(admission.record, {
+      ...identity,
+      journal,
+      clock,
+      replayed: true,
+    });
     return { value, state: "succeeded", replayed: true };
   }
 
@@ -674,15 +697,12 @@ async function runLocked<TRecord extends JsonValue, TValue>(
   crash(faults, OPERATION_CRASH_POINTS.afterEffect, identity.kind);
 
   // ---- Phase 3: resolve (one transaction) ------------------------------
-  let value!: TValue;
+  let value!: TRecord | TValue;
   journal.withTx((db) => {
     const now = clock.now();
     const outcome = spec.resolve?.({ ...identity, db, now, record });
     const persisted = outcome?.record === undefined ? record : outcome.record;
-    value =
-      outcome === undefined || outcome === null
-        ? (persisted as TValue)
-        : outcome.value;
+    value = outcome === undefined || outcome === null ? persisted : outcome.value;
     db.prepare(UPDATE_OPERATION_TERMINAL).run(
       "succeeded",
       JSON.stringify(persisted ?? null),
@@ -818,9 +838,17 @@ export class OperationRunner {
     return this.env.mutex;
   }
 
-  run<TRecord extends JsonValue, TValue = TRecord>(
+  run<TRecord extends JsonValue>(
+    spec: RunOperationSpec<TRecord, TRecord> & { readonly materialize?: undefined },
+  ): Promise<OperationOutcome<TRecord>>;
+  run<TRecord extends JsonValue, TValue>(
+    spec: RunOperationSpec<TRecord, TValue> & {
+      readonly materialize: NonNullable<RunOperationSpec<TRecord, TValue>["materialize"]>;
+    },
+  ): Promise<OperationOutcome<TValue>>;
+  run<TRecord extends JsonValue, TValue>(
     spec: RunOperationSpec<TRecord, TValue>,
-  ): Promise<OperationOutcome<TValue>> {
-    return runOperation(this.env, spec);
+  ): Promise<OperationOutcome<TRecord | TValue>> {
+    return runOperationInternal(this.env, spec);
   }
 }

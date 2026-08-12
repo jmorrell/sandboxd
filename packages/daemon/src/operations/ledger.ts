@@ -149,7 +149,7 @@ export function pruneOperations(
   let freedBytes = 0;
 
   const { archived, ledgerPruned } = journal.withTx((db) => {
-    const rows = db.prepare(SELECT_PRUNABLE).all(operationCutoff) as PrunableOperationRow[];
+    const rows = journal.queryAll<PrunableOperationRow>(SELECT_PRUNABLE, operationCutoff);
     for (const row of rows) {
       recordLedgerRow(db, {
         ownerId: row.owner_id,
