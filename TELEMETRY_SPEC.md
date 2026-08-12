@@ -1,0 +1,167 @@
+# sandboxd OpenTelemetry contract
+
+Status: implementation contract, schema version 1.
+
+This document defines sandboxd's telemetry units of work, attribute policy,
+metric cardinality, and failure semantics. Telemetry is diagnostic and
+best-effort. The SQLite journal remains the system of record, and exporter
+availability must never change an RPC result or durable transition.
+
+## 1. Design
+
+The primary signal is traces. Each meaningful unit of work emits one wide span
+that is enriched as it passes through validation, authority checks, operation
+admission, an external effect, and durable resolution. Child spans are reserved
+for independently useful external boundaries, not every function call.
+
+Logs are allowed when they communicate a process-level fact that has no useful
+duration or parent unit of work. They are not a second copy of every span.
+Metrics answer exact, predefined operational questions and use only bounded
+dimensions.
+
+## 2. Units of work
+
+| Span | Lifetime |
+|---|---|
+| `sandboxd.rpc <method>` | One concrete capability method invocation |
+| `sandboxd.command` | Durable command acceptance through terminal state |
+| `sandboxd.recovery` | One complete startup reconciliation |
+| `sandboxd.maintenance` | One expiry and retention sweep |
+| `sandboxd.start` | Daemon assembly through a listening RPC endpoint |
+| `sandboxd.stop` | Shutdown request through drained services and telemetry |
+
+An RPC span is the main wide event for an RPC-triggered operation. Domain code
+enriches that exact span through a handle stored in OpenTelemetry context even
+if a child span becomes active. Work without an RPC parent starts its own root
+span.
+
+A managed command can outlive the launch RPC. Its lifetime span is linked to
+the launch span instead of remaining its child. Guest commands never inherit
+sandboxd's collector endpoint or trace context implicitly.
+
+## 3. Resource attributes
+
+Every signal includes standard resource attributes where available and:
+
+- `service.name = sandboxd`
+- `service.version`
+- `service.instance.id`
+- `deployment.environment.name`
+- `sandboxd.telemetry.schema_version = 1`
+- `sandboxd.backend.name`
+- `sandboxd.backend.version`
+
+## 4. Wide RPC attributes
+
+The RPC boundary records the stable method and capability type, transport,
+concurrency at admission, duration, and result. As they become known, lower
+layers add:
+
+- opaque owner, session, command, checkpoint, and operation identifiers;
+- permission and fencing facts;
+- operation kind, replay status, and terminal outcome;
+- sandbox state before and after;
+- requested CPU, memory, storage, and exposed guest ports;
+- mutex wait, admit, external-effect, and resolve durations;
+- backend name and operation;
+- sanitized protocol error code, internal reason token, and retryability.
+
+Identifiers are intentionally high-cardinality span attributes. They are never
+metric labels.
+
+## 5. Command attributes
+
+The command lifetime span records identifiers, configured timeout, argument
+count, environment-key count, working-directory category, launch duration,
+terminal state, exit or reason code, cancellation/escalation path, wall time,
+stdout/stderr bytes, retained/pruned bytes, and retention status.
+
+It does not record argv values, environment values, guest output, or raw guest
+paths.
+
+## 6. Recovery and maintenance attributes
+
+Recovery records counts by discovered state, repair type, terminalized command,
+machine reconnect/missing outcome, adopted/abandoned staging artifact, cleanup
+type, and sanitized failure reason. It records per-pass and total duration.
+
+Maintenance records overdue sandboxes, expiration and final-checkpoint
+outcomes, retained artifacts pruned by type, bytes reclaimed, sanitized
+failures, and sweep duration.
+
+## 7. Errors and sensitive data
+
+Raw exceptions are never passed to `Span.recordException()`. OpenTelemetry
+exception conventions include messages and stack traces, which would violate
+sandboxd's existing error boundary. A failure records only the closed protocol
+error code, retryability, terminal outcome, and sanitized internal reason.
+
+Telemetry must not contain:
+
+- grants, sturdy references, or authentication input;
+- environment values or guest output;
+- argv values;
+- host paths or archive member names;
+- raw backend/SQLite errors, messages, or stacks;
+- workspace or checkpoint contents.
+
+Exporter errors are not written into the journal and do not affect state.
+
+## 8. Metrics
+
+Initial metrics:
+
+- RPC count and duration by method and outcome;
+- operation count and duration by kind, outcome, and replay status;
+- command count and duration by terminal state;
+- stdout/stderr and retained/pruned byte histograms;
+- workspace and checkpoint byte histograms;
+- recovery and maintenance count, duration, and sanitized failure reason;
+- observable connection, in-flight call, sandbox-state, command-state, spool,
+  and checkpoint counts/bytes;
+- process resident memory, heap usage, CPU time, and event-loop utilization;
+- host total/free memory and process CPU utilization where the runtime exposes
+  them truthfully.
+
+Metric labels are closed, bounded vocabularies. They never contain resource
+IDs, operation IDs, paths, arbitrary commands, or raw errors.
+
+### Per-sandbox resource usage
+
+Configured per-sandbox CPU and memory limits are recorded immediately because
+they are daemon-owned facts. Actual per-sandbox CPU and resident-memory usage
+is exported only when a backend provides a documented measurement primitive
+with defined units and freshness. `smolmachines` 1.7.7 does not currently
+expose such a primitive through sandboxd's public adapter, so schema version 1
+does not infer usage from configured limits or host-wide pressure.
+
+The internal backend extension point will return an optional resource sample:
+timestamp, CPU seconds or utilization interval, resident memory bytes, and the
+measurement source. Fake-backend samples can test aggregation, but the real
+metric remains absent until Smol can supply it truthfully.
+
+## 9. Configuration and delivery
+
+The SDK is explicitly enabled and configured with standard `OTEL_*`
+environment variables. OTLP/HTTP is the documented local path. Process tests
+use a no-op runtime unless they inject an in-memory exporter.
+
+Use batched, bounded processors. Graceful shutdown performs a bounded flush
+after domain services stop. SIGKILL loses queued telemetry by design and does
+not require journal replay.
+
+No sampling policy is embedded in domain code. Local validation records all
+spans. A deployment can use standard SDK head sampling or collector-side tail
+sampling later.
+
+## 10. Acceptance
+
+Tests prove one main span per RPC, enrichment across child spans, linked command
+lifetimes, truthful outcomes, exporter failure isolation, bounded metric
+dimensions, and absence of sentinel secrets.
+
+The end-to-end gate sends OTLP/HTTP to `otel-desktop-viewer`, exercises success,
+replay, conflict, failure, cancellation, workspace, checkpoint, recovery, and
+maintenance journeys, then queries the persisted DuckDB for completeness,
+field distributions, durations, links, and sensitive-data absence. The final
+live gate repeats representative operations on the Debian Smol/KVM backend.
