@@ -209,6 +209,16 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
     });
     let daemon = createDaemon({ config, backend: new SmolLocalBackend() });
     let connection: ReturnType<typeof connect> | undefined;
+    const machineNames = new Set<string>();
+    let stage = "startup";
+
+    const rememberMachine = (sessionId: string): void => {
+      const row = daemon.journal.queryOne<{ machine_name: string }>(
+        `SELECT machine_name FROM sandboxes WHERE session_id = ?`,
+        sessionId,
+      );
+      if (row !== undefined) machineNames.add(row.machine_name);
+    };
 
     const open = async () => {
       connection = connect({ socketPath: join(stateRoot, "rpc.sock") });
@@ -223,7 +233,9 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       const archive = new Uint8Array(readFileSync(archivePath));
       const archiveSummary = validateWorkspaceArchive(archive, { gzip: true });
 
+      stage = "daemon-start";
       await daemon.start();
+      stage = "authentication";
       const rejected = connect({ socketPath: join(stateRoot, "rpc.sock") });
       await expect(rejected.authenticate("x".repeat(43))).rejects.toSatisfy(
         (error: unknown) => asSandboxdError(error)?.code === "invalid-reference",
@@ -250,10 +262,12 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         maxConcurrentCommandsPerSandbox: 8,
       });
 
+      stage = "create-and-replay";
       const created = await control.create({
         operationId: "accept-create",
         ports: [{ guest: 8787 }],
       });
+      rememberMachine(created.info.sessionId);
       const replay = await control.create({
         operationId: "accept-create",
         ports: [{ guest: 8787 }],
@@ -267,6 +281,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         (error: unknown) => asSandboxdError(error)?.code === "limit-exceeded",
       );
 
+      stage = "isolated-command";
       const isolated = await created.session.startCommand({
         operationId: "accept-isolated-command",
         argv: [
@@ -285,6 +300,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       );
       expect(existsSync(hostMarker)).toBe(false);
 
+      stage = "workspace-upload";
       const revision = await created.session.putWorkspace({
         operationId: "accept-put-workspace",
         archiveSha256: createHash("sha256").update(archive).digest("hex"),
@@ -295,29 +311,36 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         start(controller) { controller.enqueue(archive); controller.close(); },
       }));
       expect(revision.generation).toBe(1);
+      stage = "checkpoint-write-original";
       await runSuccessful(created.session, "accept-write-original", [
         "/bin/sh", "-c", "printf original > checkpoint.txt",
       ]);
+      stage = "checkpoint-create";
       const checkpoint = await created.session.checkpointWorkspace("accept-checkpoint");
       expect(checkpoint.state).toBe("committed");
+      stage = "checkpoint-write-changed";
       await runSuccessful(created.session, "accept-write-changed", [
         "/bin/sh", "-c", "printf changed > checkpoint.txt",
       ]);
+      stage = "checkpoint-restore";
       expect((await created.session.restoreWorkspaceCheckpoint(
         "accept-restore", checkpoint.checkpointId,
       )).generation).toBe(2);
+      stage = "checkpoint-read-restored";
       expect(await commandOutput(created.session, "accept-read-restored", [
         "/bin/cat", "/workspace/checkpoint.txt",
       ])).toBe("original");
 
+      stage = "download-stop-start";
       const downloaded = await readStream(await created.session.getWorkspace());
-      expect(validateWorkspaceArchive(downloaded, { gzip: true }).entries).toBeGreaterThan(0);
+      expect(validateWorkspaceArchive(downloaded, { gzip: true }).entries.length).toBeGreaterThan(0);
       expect((await created.session.stop("accept-stop")).state).toBe("stopped");
       expect((await created.session.start("accept-start")).state).toBe("ready");
       expect(await commandOutput(created.session, "accept-read-after-start", [
         "/bin/cat", "/workspace/checkpoint.txt",
       ])).toBe("original");
 
+      stage = "daemon-restart";
       const interrupted = await created.session.startCommand({
         operationId: "accept-interrupted-command",
         argv: ["/bin/sh", "-c", "sleep 60"],
@@ -342,6 +365,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         reasonCode: "daemon-restart",
       });
 
+      stage = "fencing";
       await advanceFence(
         { journal: daemon.journal, clock: new SystemClock(), mutex: new SessionMutex() },
         created.info.sessionId,
@@ -353,6 +377,7 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         (error: unknown) => asSandboxdError(error)?.code === "fenced",
       );
 
+      stage = "recovery-expiry";
       daemon.journal.run(
         `UPDATE sandboxes SET expires_at = ? WHERE session_id = ?`,
         Date.now() - 1,
@@ -367,22 +392,93 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       expect((await daemon.service.inspect(created.info.sessionId)).state).toBe("destroyed");
 
       ({ control } = await open());
+      stage = "safe-destroy";
       const safe = await control.create({ operationId: "accept-safe-create" });
+      rememberMachine(safe.info.sessionId);
       await runSuccessful(safe.session, "accept-safe-write", [
         "/bin/sh", "-c", "printf retained > final.txt",
       ]);
       const destroyed = await safe.session.destroy({ operationId: "accept-safe-destroy" });
-      expect(destroyed.finalCheckpoint).toMatchObject({ checkpointId: expect.any(String) });
+      expect(destroyed.finalCheckpoint).toMatch(/^chk_[a-z2-7]{26}$/u);
       expect(await safe.session.destroy({ operationId: "accept-safe-destroy" })).toEqual(destroyed);
 
+      stage = "discard-destroy";
       const discarded = await control.create({ operationId: "accept-discard-create" });
+      rememberMachine(discarded.info.sessionId);
       expect((await discarded.session.destroy({
         operationId: "accept-discard-destroy",
         discardWorkspace: true,
       })).finalCheckpoint).toEqual({ skipped: "discarded" });
+    } catch (error) {
+      let diagnostic = "diagnostic-unavailable";
+      try {
+        const sandboxRows = daemon.journal.queryAll<{
+          session_id: string;
+          machine_name: string;
+          state: string;
+          workspace_generation: number;
+        }>(`SELECT session_id, machine_name, state, workspace_generation FROM sandboxes`);
+        const commandRows = daemon.journal.queryAll<{
+          command_id: string;
+          operation_id: string;
+          state: string;
+          reason_code: string | null;
+        }>(`SELECT command_id, operation_id, state, reason_code FROM commands ORDER BY created_at`);
+        const operationRows = daemon.journal.queryAll<{
+          operation_id: string;
+          kind: string;
+          state: string;
+          result_json: string | null;
+        }>(`SELECT operation_id, kind, state, result_json FROM operations ORDER BY created_at`);
+        const machineName = sandboxRows.at(-1)?.machine_name;
+        let guestProbe = "no-machine";
+        if (machineName !== undefined) {
+          const handle = daemon.backend.machineHandle(machineName);
+          const failedCommand = commandRows.find((row) => row.state === "failed");
+          let failedState = "no-failed-command";
+          let failedRelaunch = "not-attempted";
+          if (failedCommand !== undefined) {
+            failedState = await handle.readFile(jobStatePath(failedCommand.command_id)).then(
+              (bytes) => new TextDecoder().decode(bytes),
+              (readError: unknown) => readError instanceof Error ? readError.message : String(readError),
+            );
+            failedRelaunch = await handle.exec(buildSmolJobLaunchArgv(failedCommand.command_id), {
+              timeoutSeconds: 12,
+            }).then(
+              (result) => JSON.stringify({
+                exitCode: result.exitCode,
+                stdout: new TextDecoder().decode(result.stdout),
+                stderr: new TextDecoder().decode(result.stderr),
+              }),
+              (launchError: unknown) => launchError instanceof Error ? launchError.message : String(launchError),
+            );
+          }
+          const probed = await handle.exec([
+            "/bin/sh", "-c",
+            "pwd; readlink -f /workspace; ls -ld /workspace /workspace/.sandboxd; ls -la /workspace/.sandboxd",
+          ], { timeoutSeconds: 10 });
+          guestProbe = JSON.stringify({
+            exitCode: probed.exitCode,
+            stdout: new TextDecoder().decode(probed.stdout),
+            stderr: new TextDecoder().decode(probed.stderr),
+            failedState,
+            failedRelaunch,
+          });
+        }
+        diagnostic = JSON.stringify({ sandboxRows, commandRows, operationRows, guestProbe });
+      } catch (diagnosticError) {
+        diagnostic = diagnosticError instanceof Error ? diagnosticError.message : String(diagnosticError);
+      }
+      throw new Error(
+        `sandboxd real acceptance failed during ${stage}: ${error instanceof Error ? error.message : String(error)}; ${diagnostic}`,
+        { cause: error },
+      );
     } finally {
       connection?.close();
       await daemon.stop().catch(() => undefined);
+      for (const machineName of machineNames) {
+        await daemon.backend.machineHandle(machineName).deleteMachine().catch(() => undefined);
+      }
       rmSync(archiveDir, { recursive: true, force: true });
       rmSync(stateRoot, { recursive: true, force: true });
     }
@@ -497,7 +593,13 @@ describe.runIf(enabled && image !== undefined)(
             discardWorkspace: true,
           }).catch(() => undefined);
         }
+        const rows = daemon.journal.queryAll<{ machine_name: string }>(
+          `SELECT machine_name FROM sandboxes WHERE state <> 'destroyed'`,
+        );
         await daemon.stop();
+        for (const row of rows) {
+          await backend.machineHandle(row.machine_name).deleteMachine().catch(() => undefined);
+        }
         rmSync(archiveDir, { recursive: true, force: true });
         rmSync(stateRoot, { recursive: true, force: true });
       }

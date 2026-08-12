@@ -440,13 +440,27 @@ try {
     env: { PATH: "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", HOME: workspace, LANG: "C.UTF-8", ...request.env },
   });
   childDone = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
-  await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
-  childIdentity = {
-    pid: child.pid,
-    startTicks: request.verifyKernelBootId ? await startTicks(child.pid) : "0",
-  };
   child.stdout.on("data", (data) => enqueue(() => publish("stdout", data)));
   child.stderr.on("data", (data) => enqueue(() => publish("stderr", data)));
+  await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+  let childStartTicks;
+  try { childStartTicks = request.verifyKernelBootId ? await startTicks(child.pid) : "0"; } catch {}
+  if (!childStartTicks) {
+    // An ultra-short command can exit and be reaped between Node's spawn
+    // event and the /proc identity read. It did launch, so preserve its output
+    // and real exit instead of misclassifying the race as launch-failed.
+    const result = await childDone;
+    await work;
+    const terminal = typeof result.code === "number"
+      ? { kind: "exit", exitCode: Math.max(0, Math.min(255, result.code)) }
+      : { kind: "error", reason: "stream-lost" };
+    await writeState(terminal);
+    process.exit(0);
+  }
+  childIdentity = {
+    pid: child.pid,
+    startTicks: childStartTicks,
+  };
   await writeState();
 } catch {
   await writeState({ kind: "error", reason: "launch-failed" });

@@ -189,4 +189,47 @@ describe("managed job runner protocol", () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it.runIf(process.platform === "linux")(
+    "classifies ultra-short verified children by their real exit",
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), "sandboxd-runner-short-"));
+      try {
+        const workspace = join(directory, "workspace");
+        const runner = join(directory, "runner.mjs");
+        const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+        mkdirSync(workspace, { recursive: true });
+        writeFileSync(runner, JOB_RUNNER_TEXT, { mode: 0o700 });
+
+        // Repeat enough times to exercise the race where /bin/true is reaped
+        // between Node's spawn event and the runner's /proc identity read.
+        for (let index = 0; index < 32; index += 1) {
+          const commandId = `cmd_${"abcdefghijklmnopqrstuvwxyz234567"[index]!.repeat(26)}`;
+          const job = join(directory, `job-${index}`);
+          mkdirSync(join(job, "events"), { recursive: true });
+          const requestPath = join(job, "request.json");
+          writeFileSync(
+            requestPath,
+            encodeJobRequest(request({
+              commandId,
+              bootId,
+              argv: ["/bin/true"],
+              executionCwd: workspace,
+              workspaceRoot: workspace,
+              verifyKernelBootId: true,
+            })),
+            { mode: 0o600 },
+          );
+
+          execFileSync(process.execPath, [runner, requestPath], { timeout: 5_000 });
+          expect(parseJobState(readFileSync(join(job, "state.json")))).toMatchObject({
+            state: "terminal",
+            terminal: { kind: "exit", exitCode: 0 },
+          });
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });
