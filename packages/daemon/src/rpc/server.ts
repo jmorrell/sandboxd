@@ -164,7 +164,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
     const connection: RpcConnectionState = {
       auth: new AuthRateLimiter(options.clock),
       calls: new CallLimiter(options.maxInFlightCalls ?? MAX_IN_FLIGHT_CALLS),
-      telemetry: new RpcSessionTelemetry(options.listen.kind),
+      telemetry: new RpcSessionTelemetry(options.listen.kind, options.clock),
     };
     const closeTelemetry = (): void => {
       sockets.delete(socket);

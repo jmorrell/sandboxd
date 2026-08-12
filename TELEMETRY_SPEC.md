@@ -38,9 +38,11 @@ dimensions.
 `sandboxd.rpc.session` is the root for calls on one client connection. It and
 every child RPC span carry the same generated `sandboxd.rpc.connection.id`.
 RPC spans additionally carry the owner, sandbox session, and command IDs once
-known, so data remains queryable even if traces are sampled or split. A future
-implementation may rotate a very long connection into fixed-duration root
-segments; every segment and child retains the same connection ID.
+known, so data remains queryable even if traces are sampled or split.
+Connections rotate into 30-second root-span segments; each segment carries a
+bounded sequence and end-reason attribute, and every segment and child retains
+the same connection ID. Calls already in flight remain children of the
+segment that was current when they started.
 
 An RPC span is the main wide event for an RPC-triggered operation. Domain code
 enriches that exact span through a handle stored in OpenTelemetry context even

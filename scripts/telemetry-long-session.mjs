@@ -40,9 +40,9 @@ try {
   const control = await connection.authenticate(daemon.grant);
   const created = await control.create({ operationId: "telemetry-long-create" });
 
-  const commands = await Promise.all(
-    Array.from({ length: 6 }, async (_, index) => created.session.startCommand({
-      operationId: `telemetry-long-command-${index}`,
+  const startCommands = async (prefix, count = 6) => Promise.all(
+    Array.from({ length: count }, async (_, index) => created.session.startCommand({
+      operationId: `telemetry-long-${prefix}-command-${index}`,
       argv: [
         "/bin/sh",
         "-c",
@@ -51,17 +51,25 @@ try {
     })),
   );
 
-  await Promise.all(commands.map(async ({ command }) => {
+  const collectCommands = async (commands) => Promise.all(commands.map(async ({ command }) => {
     await command.inspect();
     await command.wait();
     await command.readOutput({ maxBytes: 64 * 1024 });
   }));
+
+  // Keep the connection open across three 30 s root-span segments. Each
+  // segment receives real RPC work so the parent transition is observable.
+  await collectCommands(await startCommands("segment-0"));
   await created.session.listCommands();
 
-  const remainingMs = 25_000 - (Date.now() - sessionStartedAt);
-  if (remainingMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, remainingMs));
-  }
+  const waitUntilSegment = async (segmentStartedAtMs) => {
+    const remainingMs = segmentStartedAtMs - (Date.now() - sessionStartedAt);
+    if (remainingMs > 0) await new Promise((resolve) => setTimeout(resolve, remainingMs));
+  };
+  await waitUntilSegment(32_000);
+  await collectCommands(await startCommands("segment-1", 2));
+  await waitUntilSegment(64_000);
+  await collectCommands(await startCommands("segment-2", 2));
   await created.session.inspect();
   await created.session.destroy({ operationId: "telemetry-long-destroy" });
 } finally {

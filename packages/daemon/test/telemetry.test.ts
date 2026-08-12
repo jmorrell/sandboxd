@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSandboxdError } from "@sandboxd/protocol";
 
 import { failure } from "../src/errors.js";
+import { TestClock } from "../src/clock.js";
 import { CallLimiter } from "../src/rpc/call-limiter.js";
 import { guard } from "../src/rpc/wire-errors.js";
 import {
@@ -118,6 +119,49 @@ describe("RPC wide spans", () => {
     expect(call?.attributes[SANDBOXD_ATTRIBUTES.rpcConnectionId]).toBe(
       root?.attributes[SANDBOXD_ATTRIBUTES.rpcConnectionId],
     );
+  });
+
+  it("rotates long-lived connections while preserving each call's parent segment", async () => {
+    exporter.reset();
+    const clock = new TestClock();
+    const session = new RpcSessionTelemetry("unix", clock);
+    let releaseFirst!: () => void;
+    const firstCall = guard(
+      null,
+      { capability: "SandboxControl", method: "first", session },
+      async () => {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        return "first";
+      },
+    );
+
+    // The first call started under segment zero and remains there while its
+    // parent is rotated out. A new call observes segment one.
+    clock.advance(30_000);
+    await guard(
+      null,
+      { capability: "SandboxControl", method: "second", session },
+      () => "second",
+    );
+    releaseFirst();
+    await firstCall;
+    session.end({ inFlight: 0, peak: 1, rejected: 0 });
+    await processor.forceFlush();
+
+    const spans = exporter.getFinishedSpans();
+    const roots = spans.filter(({ name }) => name === "sandboxd.rpc.session");
+    const first = spans.find(({ name }) => name.endsWith("SandboxControl.first"));
+    const second = spans.find(({ name }) => name.endsWith("SandboxControl.second"));
+    expect(roots).toHaveLength(2);
+    expect(roots.map((span) => span.attributes[SANDBOXD_ATTRIBUTES.rpcSessionSegment])).toEqual([0, 1]);
+    expect(roots.map((span) => span.attributes[SANDBOXD_ATTRIBUTES.rpcSessionEndReason])).toEqual([
+      "rotation",
+      "connection_close",
+    ]);
+    expect(new Set(roots.map((span) => span.attributes[SANDBOXD_ATTRIBUTES.rpcConnectionId]))).toHaveLength(1);
+    expect(first?.parentSpanContext?.spanId).toBe(roots[0]?.spanContext().spanId);
+    expect(second?.parentSpanContext?.spanId).toBe(roots[1]?.spanContext().spanId);
+    expect(first?.spanContext().traceId).not.toBe(second?.spanContext().traceId);
   });
 
   it("records stable method, admission, identity, and success attributes", async () => {
