@@ -178,5 +178,9 @@ dimensions, and absence of sentinel secrets.
 The end-to-end gate sends OTLP/HTTP to `otel-desktop-viewer`, exercises success,
 replay, conflict, failure, cancellation, workspace, checkpoint, recovery, and
 maintenance journeys, then queries the persisted DuckDB for completeness,
-field distributions, durations, links, and sensitive-data absence. The final
-live gate repeats representative operations on the Debian Smol/KVM backend.
+field distributions, durations, links, and sensitive-data absence. While the
+viewer owns the database, validation uses its JSON-RPC API: `searchTraces` and
+`searchSpans` for traces, plus `searchMetricSummaries` and `getMetric` for
+metrics. Direct DuckDB queries are an offline fallback because the running
+viewer holds the database writer lock. The final live gate repeats
+representative operations on the Debian Smol/KVM backend.

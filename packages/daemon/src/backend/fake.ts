@@ -240,6 +240,7 @@ export class FakeBackend implements SandboxBackend {
   #holdStreams = false;
   readonly #spawned = new Set<number>();
   readonly #heldReleases = new Set<() => void>();
+  readonly #heldJobStates = new Map<string, Uint8Array>();
 
   constructor(options: FakeBackendOptions) {
     this.host = options.host;
@@ -343,7 +344,10 @@ export class FakeBackend implements SandboxBackend {
   async readFile(machineName: string, path: string): Promise<Uint8Array> {
     const injected = this.#guard<Uint8Array>("readFile");
     if (injected !== undefined) return injected;
-    return new Uint8Array(readFileSync(guestToHost(this.host.diskPath(machineName), path)));
+    const hostPath = guestToHost(this.host.diskPath(machineName), path);
+    const held = this.#heldJobStates.get(hostPath);
+    if (held !== undefined) return held.slice();
+    return new Uint8Array(readFileSync(hostPath));
   }
 
   async writeFile(
@@ -372,26 +376,45 @@ export class FakeBackend implements SandboxBackend {
   }
 
   /**
-   * Hold every subsequent stream open after its process dies.
+   * Hold managed-command settlement observation.
    *
    * This is the §9.4/§8.5 "unkillable stream" seam: "If signaling fails or the
    * stream survives SIGKILL, the command stays `cancel_requested` — the spec
    * deliberately claims **no** stronger mechanism". A real guest can reach
    * that state through SDK-internal state (A1 spike #3); the fake reaches it
-   * on demand so the honest-failure paths are testable. Test-only.
+   * on demand by holding streams and freezing each durable job-state snapshot
+   * at the instant this seam is enabled. Test-only.
    *
    * Signalling execs (`/bin/kill`) are exempt: the hold models one stuck
    * command, not a guest that cannot run anything.
    */
   setStreamSettleHold(hold: boolean): void {
     this.#holdStreams = hold;
-    if (hold) return;
+    if (hold) {
+      this.#snapshotJobStates();
+      return;
+    }
+    this.#heldJobStates.clear();
     // Releasing the hold settles anything that already closed while held —
     // otherwise the seam would be permanent rather than a state a daemon can
     // observe and then move past (§9.4's second stop escalates and succeeds).
     const pending = [...this.#heldReleases];
     this.#heldReleases.clear();
     for (const release of pending) release();
+  }
+
+  #snapshotJobStates(): void {
+    this.#heldJobStates.clear();
+    for (const machineName of this.host.machineNames()) {
+      const jobsRoot = join(this.host.diskPath(machineName), "run", "sbx", "jobs");
+      if (!existsSync(jobsRoot)) continue;
+      for (const entry of readdirSync(jobsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const statePath = join(jobsRoot, entry.name, "state.json");
+        if (!existsSync(statePath)) continue;
+        this.#heldJobStates.set(statePath, new Uint8Array(readFileSync(statePath)));
+      }
+    }
   }
 
   /**
