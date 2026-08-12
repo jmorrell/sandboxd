@@ -223,25 +223,10 @@ function wrapCommand(remote: RemoteCommand): ClientCommand {
     readOutput: async (request) => remote.readOutput(request),
     followOutput: async () => {
       const source = await remote.followOutput();
-      return new ReadableStream<CommandOutputEvent>({
-        start(controller) {
-          void source
-            .pipeTo(
-              new WritableStream<CommandOutputEvent>({
-                write(event) {
-                  controller.enqueue(event);
-                },
-                close() {
-                  controller.close();
-                },
-                abort(reason) {
-                  controller.error(reason);
-                },
-              }),
-            )
-            .catch((error: Error) => controller.error(error));
-        },
-      });
+      if (!(source instanceof ReadableStream)) {
+        throw new Error("daemon returned a malformed command output stream");
+      }
+      return source;
     },
     cancel: async (operationId) => remote.cancel(operationId),
   };
