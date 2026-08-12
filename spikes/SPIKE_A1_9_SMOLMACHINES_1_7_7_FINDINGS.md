@@ -57,12 +57,14 @@ Observed file-I/O result:
 - Keep `fork: false` for milestone one. Repeated/batched fork is a separate
   post-milestone performance and lifecycle spike.
 
-## Remaining verification
-
-Repeat the integration suite on `debian-mbp` with the final digest-pinned
-Node/Wrangler image and the repository/Wrangler fixture.
-
 The local arm64 acceptance run used the registry manifest
 `docker.io/library/node@sha256:7e4b2953088599075c288871d109e23bc7a33384b96ca443a7cfb7b5c318b099`.
 The deterministic fixture pins Wrangler 4.121.0 and passed workspace upload,
 guest-only `npm ci`, `wrangler dev`, and loopback response verification.
+
+The `debian-mbp` x86_64 acceptance run used
+`docker.io/library/node@sha256:f6d02cf1353049cf3658e6ce9ec03c6877a6479495f122062d195e2279d01055`.
+All four real-backend tests passed there: persistent lifecycle, SDK timeout
+recovery, short management calls during a detached job, and repository upload
+through guest-only `npm ci` to a reachable Wrangler preview. The full run took
+149 seconds.

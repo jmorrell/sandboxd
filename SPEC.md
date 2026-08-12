@@ -511,25 +511,20 @@ adapter, detached managed commands, and the workspace/checkpoint slice:
 3. Implement checkpoint creation, restore, retention, and crash recovery.
 4. Integrate final checkpoint behavior with safe destroy.
 
-The fake and local-mac suites now cover those mechanics. The next slice is to
-validate them on `debian-mbp`, materialize a real fixture repository, run a
-fresh `npm ci` with the pinned image toolchain, and complete the Wrangler
-preview smoke test. After that, complete expiry/GC and the full acceptance
-suite. The remaining ordering is:
+The fake, local-mac, and `debian-mbp` suites now cover those mechanics. The
+deterministic repository fixture also passes materialization, a fresh guest
+`npm ci`, and the Wrangler preview smoke test. The remaining ordering is:
 
-1. Run the 1.7.7 lifecycle, persistence, managed-job, workspace, checkpoint,
-   egress, and preview integration suite on `debian-mbp`.
-2. Add a deterministic repository fixture, fresh `npm ci`, and the Wrangler
-   preview smoke test.
-3. Add expiry/GC and the full acceptance suite.
-4. Build the thin OpenCode adapter in a neutral host directory, including the
+1. Add expiry/GC and the full acceptance suite.
+2. Build the thin OpenCode adapter in a neutral host directory, including the
    personal dedicated GitHub-token exception only when its redaction, scope,
    expiry, and revocation behavior are explicit.
 
 ## 14. Decisions still open
 
-- The exact pinned Node/Wrangler image digest and workspace location behavior
-  for future custom Dockerfiles.
+- The exact long-lived Node/Wrangler image publication and update policy. The
+  acceptance suite currently pins the architecture-specific upstream registry
+  manifest used by its host.
 - The exact dedicated GitHub token type and provisioning path for the later
   personal OpenCode slice.
 - Post-milestone only: benchmark a secret-free prepared golden and repeated
