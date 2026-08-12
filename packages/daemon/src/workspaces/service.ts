@@ -18,7 +18,7 @@ import {
   createSandboxdError,
 } from "@sandboxd/protocol";
 
-import type { SandboxBackend, MachineHandle } from "../backend/types.js";
+import type { SandboxBackend, MachineHandle, ExecOptions } from "../backend/types.js";
 import type { Clock } from "../clock.js";
 import type { FaultInjector } from "../faults.js";
 import { NoopFaultInjector } from "../faults.js";
@@ -43,6 +43,16 @@ import {
 const WORKSPACE_ROOT = "/workspace";
 const GENERATION_ROOT = "/workspace/.sandboxd/workspaces";
 const CONTROL_TIMEOUT_SECONDS = 120;
+
+interface CheckpointRow {
+  readonly checkpoint_id: string;
+  readonly session_id: string;
+  readonly content_digest: string;
+  readonly size_bytes: number;
+  readonly state: string;
+  readonly created_at: number;
+  readonly retained_until: number;
+}
 
 const INITIALIZE_LAYOUT_SCRIPT = String.raw`
 const fs = require("node:fs");
@@ -184,10 +194,11 @@ async function runControl(
   argv: readonly string[],
   cwd?: string,
 ): Promise<void> {
-  const result = await handle.exec(argv, {
-    ...(cwd === undefined ? {} : { cwd }),
-    timeoutSeconds: CONTROL_TIMEOUT_SECONDS,
-  });
+  const options: ExecOptions =
+    cwd === undefined
+      ? { timeoutSeconds: CONTROL_TIMEOUT_SECONDS }
+      : { cwd, timeoutSeconds: CONTROL_TIMEOUT_SECONDS };
+  const result = await handle.exec(argv, options);
   if (result.exitCode !== 0) {
     throw failure(createSandboxdError("backend-failure", { retryable: false }), {
       internalReason: "workspace-control-failed",
@@ -226,7 +237,7 @@ export async function repairWorkspaceGeneration(
   ]);
 }
 
-function archiveFailure(error: unknown): never {
+function archiveFailure(error: Error): never {
   if (error instanceof ArchiveValidationError) {
     throw failure(createSandboxdError("invalid-argument"), {
       internalReason: `archive-${error.reason}`,
@@ -235,7 +246,7 @@ function archiveFailure(error: unknown): never {
   throw error;
 }
 
-function asJson(value: unknown): JsonObject {
+function asJson(value: WorkspaceRevision | WorkspaceCheckpoint): JsonObject {
   return JSON.parse(JSON.stringify(value)) as JsonObject;
 }
 
@@ -432,7 +443,8 @@ export class WorkspaceService {
     try {
       summary = validateWorkspaceArchive(archive, { gzip: parsed.data.gzip });
     } catch (error) {
-      archiveFailure(error);
+      if (error instanceof Error) archiveFailure(error);
+      throw error;
     }
     if (summary.expandedBytes !== parsed.data.expandedSizeBytes) {
       throw failure(createSandboxdError("invalid-argument"), {
@@ -559,15 +571,25 @@ export class WorkspaceService {
             WHERE checkpoint_id = ?`,
         ).run(String(ctx.record["digest"]), Number(ctx.record["sizeBytes"]), id);
         ctx.db.prepare(`UPDATE sandboxes SET state = 'ready' WHERE session_id = ?`).run(context.sessionId);
-        const row = ctx.db.prepare(`SELECT * FROM checkpoints WHERE checkpoint_id = ?`).get(id);
+        const rawRow = ctx.db.prepare(`SELECT * FROM checkpoints WHERE checkpoint_id = ?`).get(id);
+        if (rawRow === undefined) throw new Error("checkpoint row disappeared during resolution");
+        const row: CheckpointRow = {
+          checkpoint_id: String(rawRow["checkpoint_id"]),
+          session_id: String(rawRow["session_id"]),
+          content_digest: String(rawRow["content_digest"]),
+          size_bytes: Number(rawRow["size_bytes"]),
+          state: String(rawRow["state"]),
+          created_at: Number(rawRow["created_at"]),
+          retained_until: Number(rawRow["retained_until"]),
+        };
         const checkpoint = WorkspaceCheckpointSchema.parse({
-          checkpointId: (row as Record<string, unknown>)["checkpoint_id"],
-          sessionId: (row as Record<string, unknown>)["session_id"],
-          contentDigest: (row as Record<string, unknown>)["content_digest"],
-          sizeBytes: (row as Record<string, unknown>)["size_bytes"],
-          state: (row as Record<string, unknown>)["state"],
-          createdAt: (row as Record<string, unknown>)["created_at"],
-          retainedUntil: (row as Record<string, unknown>)["retained_until"],
+          checkpointId: row.checkpoint_id,
+          sessionId: row.session_id,
+          contentDigest: row.content_digest,
+          sizeBytes: row.size_bytes,
+          state: row.state,
+          createdAt: row.created_at,
+          retainedUntil: row.retained_until,
         });
         return { record: asJson(checkpoint), value: checkpoint };
       },

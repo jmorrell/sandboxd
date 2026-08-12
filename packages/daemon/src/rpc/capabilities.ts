@@ -100,6 +100,11 @@ export function buildCapabilities(
 ): BackendCapabilities {
   const base = backend.id === "fake" ? FAKE_CAPABILITIES : SMOL_LOCAL_CAPABILITIES;
 
+  const network = {
+    ...base.network,
+  };
+  if (backend.id === "smol-local") network.guestEgress = config.machineNetwork;
+
   return BackendCapabilitiesSchema.parse({
     protocolVersion: PROTOCOL_VERSION,
     backend: { id: backend.id, version: backend.version },
@@ -112,10 +117,7 @@ export function buildCapabilities(
       maxCheckpointBytes: MAX_CHECKPOINT_BYTES,
     },
     ingress: { ...base.ingress },
-    network: {
-      ...base.network,
-      ...(backend.id === "smol-local" ? { guestEgress: config.machineNetwork } : {}),
-    },
+    network,
     secrets: { injection: false },
     limits: {
       maxSandboxes: config.maxSandboxes,

@@ -244,10 +244,15 @@ export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
     );
   }
 
-  const daemon = createDaemon({
-    config: createDaemonConfig({ stateRoot, machineImage }),
-    ...(tcp ? { listen: { kind: "tcp" as const } } : {}),
-  });
+  const daemonOptions: DaemonOptions = tcp
+    ? {
+        config: createDaemonConfig({ stateRoot, machineImage }),
+        listen: { kind: "tcp" },
+      }
+    : {
+        config: createDaemonConfig({ stateRoot, machineImage }),
+      };
+  const daemon = createDaemon(daemonOptions);
 
   await daemon.start();
 
@@ -273,7 +278,6 @@ export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
  */
 export function installShim(backend: SandboxBackend, machineName: string): string {
   const prefix = backend.guestPathPrefix(machineName);
-  const guestPath = "/sbx-shim.sh";
   if (prefix === null) {
     // Run the fixed script inline. This avoids assuming that a base-VM file is
     // visible inside the persistent OCI overlay used by image machines.

@@ -32,6 +32,12 @@ import {
 } from "./images/prepare.js";
 import { advanceFence } from "./refs/permissions.js";
 import { SessionMutex } from "./sessions/mutex.js";
+import { SandboxdException } from "./errors.js";
+
+interface PrepareImageOptions {
+  imageRepository?: string;
+  platform?: ImagePlatform;
+}
 
 export interface AdminResult {
   readonly ok: boolean;
@@ -92,25 +98,25 @@ export async function runAdmin(
   if (command === "prepare-image") {
     const repositoryRoot = values.repository;
     const defaultImage = values["default-image"] ?? process.env["SANDBOXD_MACHINE_IMAGE"];
-    if (typeof repositoryRoot !== "string" || repositoryRoot.length === 0) {
+    if (repositoryRoot === undefined || repositoryRoot.length === 0) {
       return { ok: false, output: { error: "prepare-image requires --repository <path>" } };
     }
-    if (typeof defaultImage !== "string" || defaultImage.length === 0) {
+    if (defaultImage === undefined || defaultImage.length === 0) {
       return {
         ok: false,
         output: { error: "prepare-image requires --default-image or SANDBOXD_MACHINE_IMAGE" },
       };
     }
     try {
+      const imageOptions: PrepareImageOptions = {};
+      if (values["image-repository"] !== undefined) imageOptions.imageRepository = values["image-repository"];
+      if (values.platform !== undefined) imageOptions.platform = values.platform as ImagePlatform;
       const prepared: PreparedRepositoryImage = await (
         dependencies.prepareImage ?? prepareRepositoryImage
       )({
         repositoryRoot,
         defaultImage,
-        ...(values["image-repository"] === undefined
-          ? {}
-          : { imageRepository: values["image-repository"] }),
-        ...(values.platform === undefined ? {} : { platform: values.platform as ImagePlatform }),
+        ...imageOptions,
       });
       return { ok: true, output: prepared };
     } catch (error) {
@@ -126,7 +132,7 @@ export async function runAdmin(
   }
 
   const sessionId = values.session;
-  if (typeof sessionId !== "string" || sessionId.length === 0) {
+  if (sessionId === undefined || sessionId.length === 0) {
     return { ok: false, output: { error: "fence-advance requires --session <sessionId>" } };
   }
 
@@ -141,10 +147,7 @@ export async function runAdmin(
   } catch (error) {
     // Local operator tooling: the daemon's sanitization rules (§6.1) govern
     // what crosses the *wire*, and nothing here does.
-    const code =
-      typeof error === "object" && error !== null && "wire" in error
-        ? (error as { wire: { code: string } }).wire.code
-        : "backend-failure";
+    const code = error instanceof SandboxdException ? error.wire.code : "backend-failure";
     return { ok: false, output: { error: code } };
   } finally {
     journal.close();
@@ -153,7 +156,7 @@ export async function runAdmin(
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
   const result = await runAdmin(argv);
-  const text = typeof result.output === "string" ? result.output : JSON.stringify(result.output, null, 2);
+  const text = result.output instanceof Object ? JSON.stringify(result.output, null, 2) : String(result.output);
   if (result.ok) process.stdout.write(`${text}\n`);
   else process.stderr.write(`${text}\n`);
   process.exitCode = result.ok ? 0 : 1;

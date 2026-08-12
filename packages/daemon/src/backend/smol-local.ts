@@ -16,6 +16,12 @@ import type {
 
 const LOCAL = Object.freeze({ target: "local" as const });
 
+interface SmolExecOptions {
+  workdir?: string;
+  env?: Record<string, string>;
+  timeout?: number;
+}
+
 /**
  * Thin adapter over the public smolmachines 1.7.7 API.
  *
@@ -76,7 +82,7 @@ export class SmolLocalBackend implements SandboxBackend {
       }
       return new SmolMachineHandle(this, machineName);
     } catch (error) {
-      if (isNotFound(error)) return null;
+      if (error instanceof SmolError && error.code === "NOT_FOUND") return null;
       throw error;
     }
   }
@@ -108,7 +114,7 @@ export class SmolLocalBackend implements SandboxBackend {
       ], { timeout: 10 });
       return result.exitCode === 0 ? result.stdout.trim() || null : null;
     } catch (error) {
-      if (isNotFound(error)) return null;
+      if (error instanceof SmolError && error.code === "NOT_FOUND") return null;
       throw error;
     }
   }
@@ -118,7 +124,7 @@ export class SmolLocalBackend implements SandboxBackend {
       const machine = await this.#machine(machineName);
       await machine.stop();
     } catch (error) {
-      if (!isNotFound(error)) throw error;
+      if (!(error instanceof SmolError && error.code === "NOT_FOUND")) throw error;
     }
   }
 
@@ -127,7 +133,7 @@ export class SmolLocalBackend implements SandboxBackend {
       const machine = await this.#machine(machineName);
       await machine.delete();
     } catch (error) {
-      if (!isNotFound(error)) throw error;
+      if (!(error instanceof SmolError && error.code === "NOT_FOUND")) throw error;
     } finally {
       this.#machines.delete(machineName);
       this.#specs.delete(machineName);
@@ -153,11 +159,11 @@ export class SmolLocalBackend implements SandboxBackend {
     options: ExecOptions = {},
   ): Promise<ExecStream> {
     const machine = await this.#machine(machineName);
-    const raw = machine.execStream([...argv], {
-      ...(options.cwd === undefined ? {} : { workdir: options.cwd }),
-      ...(options.env === undefined ? {} : { env: { ...options.env } }),
-      ...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds }),
-    });
+    const execOptions: SmolExecOptions = {};
+    if (options.cwd !== undefined) execOptions.workdir = options.cwd;
+    if (options.env !== undefined) execOptions.env = { ...options.env };
+    if (options.timeoutSeconds !== undefined) execOptions.timeout = options.timeoutSeconds;
+    const raw = machine.execStream([...argv], execOptions);
 
     let resolveSettled!: (value: { exitCode: number | null }) => void;
     const settled = new Promise<{ exitCode: number | null }>((resolve) => {
@@ -199,11 +205,11 @@ export class SmolLocalBackend implements SandboxBackend {
     argv: readonly string[],
     options: ExecOptions = {},
   ): Promise<ExecResult> {
-    const result = await (await this.#machine(machineName)).exec([...argv], {
-      ...(options.cwd === undefined ? {} : { workdir: options.cwd }),
-      ...(options.env === undefined ? {} : { env: { ...options.env } }),
-      ...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds }),
-    });
+    const execOptions: SmolExecOptions = {};
+    if (options.cwd !== undefined) execOptions.workdir = options.cwd;
+    if (options.env !== undefined) execOptions.env = { ...options.env };
+    if (options.timeoutSeconds !== undefined) execOptions.timeout = options.timeoutSeconds;
+    const result = await (await this.#machine(machineName)).exec([...argv], execOptions);
     return {
       exitCode: result.exitCode,
       stdout: new TextEncoder().encode(result.stdout),
@@ -217,11 +223,11 @@ export class SmolLocalBackend implements SandboxBackend {
     argv: readonly string[],
     options: ExecOptions = {},
   ): Promise<ExecResult> {
-    const result = await (await this.#machine(machineName)).run(image, [...argv], {
-      ...(options.cwd === undefined ? {} : { workdir: options.cwd }),
-      ...(options.env === undefined ? {} : { env: { ...options.env } }),
-      ...(options.timeoutSeconds === undefined ? {} : { timeout: options.timeoutSeconds }),
-    });
+    const runOptions: SmolExecOptions = {};
+    if (options.cwd !== undefined) runOptions.workdir = options.cwd;
+    if (options.env !== undefined) runOptions.env = { ...options.env };
+    if (options.timeoutSeconds !== undefined) runOptions.timeout = options.timeoutSeconds;
+    const result = await (await this.#machine(machineName)).run(image, [...argv], runOptions);
     return {
       exitCode: result.exitCode,
       stdout: new TextEncoder().encode(result.stdout),
@@ -299,10 +305,6 @@ function mapEvent(event: ExecEvent): ExecStreamEvent {
 
 function normalizeState(state: string): MachineProbe {
   return state === "running" || state === "started" ? "running" : "stopped";
-}
-
-function isNotFound(error: unknown): boolean {
-  return error instanceof SmolError && error.code === "NOT_FOUND";
 }
 
 function inspectionUnsupported(): Error {

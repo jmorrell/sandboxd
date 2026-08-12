@@ -260,12 +260,18 @@ export function createSandboxdError<C extends ErrorCode>(
   ...args: CreateErrorArgs<C>
 ): SandboxdErrorOf<C> {
   const init = (args[0] ?? {}) as CreateErrorInit<ErrorCode>;
-  const candidate = {
+  type ErrorCandidate = {
+    code: C;
+    message: string;
+    retryable: boolean;
+    details?: SandboxdError["details"];
+  };
+  const candidate: ErrorCandidate = {
     code,
     message: ERROR_MESSAGE_TEMPLATES[code],
     retryable: init.retryable ?? ERROR_RETRYABLE_DEFAULTS[code],
-    ...(init.details === undefined ? {} : { details: init.details }),
   };
+  if (init.details !== undefined) candidate.details = init.details;
   return SandboxdErrorSchema.parse(candidate) as SandboxdErrorOf<C>;
 }
 

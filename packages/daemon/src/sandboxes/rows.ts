@@ -65,7 +65,7 @@ export function requireSandboxRow(db: DatabaseSync, sessionId: string): SandboxR
  * table has no column for it. Flagged as a spec gap in step 2a and still open.
  */
 export function toSandboxInfo(row: SandboxRow): SandboxInfo {
-  const info: Record<string, unknown> = {
+  const info: SandboxInfo = {
     sessionId: row.session_id,
     displayName: row.display_name,
     state: row.state,

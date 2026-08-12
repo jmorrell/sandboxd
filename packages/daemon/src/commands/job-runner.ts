@@ -161,10 +161,17 @@ export function parseJobState(
       "version", "commandId", "nonce", "bootId", "state", "runner", "child",
       "nextEvent", "earliestEvent", "terminal",
     ], "job state", ["child"]);
+    if (value["child"] === undefined) {
+      return {
+        ...common,
+        state: "terminal",
+        terminal: parseTerminal(value["terminal"]),
+      };
+    }
     return {
       ...common,
       state: "terminal",
-      ...(value["child"] === undefined ? {} : { child: parseProcess(value["child"], "child") }),
+      child: parseProcess(value["child"], "child"),
       terminal: parseTerminal(value["terminal"]),
     };
   }
