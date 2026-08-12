@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
-import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
+import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { NodeSDK } from "@opentelemetry/sdk-node";
@@ -49,7 +49,11 @@ export function startTelemetryFromEnvironment(
 ): TelemetryRuntime {
   if (!telemetryEnabled(environment)) return DISABLED_RUNTIME;
 
-  const resource = defaultResource().merge(resourceFromAttributes({
+  // Resource detection is deliberately allowlisted. The default Node
+  // detectors include process.executable.path, process.command and
+  // process.command_args, all of which can contain host paths or secrets and
+  // therefore violate TELEMETRY_SPEC.md §7.
+  const resource = resourceFromAttributes({
     [ATTR_SERVICE_NAME]: SERVICE_NAME,
     [ATTR_SERVICE_VERSION]: SERVICE_VERSION,
     [ATTR_SERVICE_INSTANCE_ID]: options.instanceId ?? randomUUID(),
@@ -58,10 +62,10 @@ export function startTelemetryFromEnvironment(
     [SANDBOXD_ATTRIBUTES.schemaVersion]: TELEMETRY_SCHEMA_VERSION,
     [SANDBOXD_ATTRIBUTES.backendName]: options.backendName,
     [SANDBOXD_ATTRIBUTES.backendVersion]: options.backendVersion,
-  }));
+  });
 
   const configuration: Partial<NodeSDKConfiguration> = {
-    autoDetectResources: true,
+    autoDetectResources: false,
     resource,
   };
   if (environment["OTEL_TRACES_EXPORTER"] !== "none") {
