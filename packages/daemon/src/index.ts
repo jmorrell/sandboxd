@@ -42,6 +42,7 @@ export * from "./operations/envelope.js";
 export * from "./operations/kinds.js";
 export * from "./operations/ledger.js";
 export * from "./main.js";
+export * from "./maintenance.js";
 export * from "./recovery/reconcile.js";
 export * from "./refs/permissions.js";
 export * from "./rpc/call-limiter.js";

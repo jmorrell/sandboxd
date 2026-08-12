@@ -255,6 +255,13 @@ export class Reconciler {
     return report;
   }
 
+  /** Run only the idempotent §13 GC pass during normal daemon operation. */
+  async garbageCollect(): Promise<ReconcileReport["gc"]> {
+    const report = emptyReport();
+    await this.#passGc(report);
+    return report.gc;
+  }
+
   // ----------------------------------------------------------------------
   // Pass 1 — Integrity (§8.4)
   // ----------------------------------------------------------------------

@@ -36,6 +36,7 @@ import { CommandService } from "./commands/service.js";
 import { INLINE_SHIM, SHIM_TEXT } from "./commands/shim.js";
 import { CommandSpool } from "./commands/spool.js";
 import { Journal } from "./journal/db.js";
+import { MaintenanceLoop } from "./maintenance.js";
 import { CryptoIdSource } from "./sandboxes/naming.js";
 import type { ReconcileReport } from "./recovery/reconcile.js";
 import { Reconciler } from "./recovery/reconcile.js";
@@ -165,6 +166,13 @@ export function createDaemon(options: DaemonOptions): Daemon {
   let recovery: ReconcileReport | null = null;
   let rpc: RpcServerHandle | null = null;
   let stopped = false;
+  const maintenanceReconciler = new Reconciler({ journal, backend, clock, config, faults });
+  const maintenance = new MaintenanceLoop({
+    journal,
+    clock,
+    expire: (sessionId) => service.expire(sessionId),
+    collectGarbage: () => maintenanceReconciler.garbageCollect(),
+  });
 
   const daemon: Daemon = {
     config,
@@ -186,6 +194,8 @@ export function createDaemon(options: DaemonOptions): Daemon {
         recovery = await new Reconciler({ journal, backend, clock, config, faults }).run();
       }
 
+      maintenance.start();
+
       const context: RpcContext = {
         journal,
         service,
@@ -203,6 +213,7 @@ export function createDaemon(options: DaemonOptions): Daemon {
       if (stopped) return;
       stopped = true;
       if (rpc !== null) await rpc.close();
+      await maintenance.stop();
       commands.close();
       journal.close();
     },
