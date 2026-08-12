@@ -40,6 +40,13 @@ import type { SandboxdError } from "@sandboxd/protocol";
 import { createSandboxdError, decodeWireError, encodeWireError } from "@sandboxd/protocol";
 
 import { SandboxdException } from "../errors.js";
+import {
+  SANDBOXD_ATTRIBUTES,
+  SpanKind,
+  setMainSpanError,
+  withWideSpan,
+} from "../telemetry/index.js";
+import type { Attributes } from "@opentelemetry/api";
 import type { CallLimiter } from "./call-limiter.js";
 
 /** Marks an error that has already been reduced to a protocol error. */
@@ -114,22 +121,52 @@ export function toRpcError(cause: unknown): SandboxdRpcError {
  * target cannot silently opt out of the bound; pass `null` only where no
  * connection owns the call.
  */
-export async function guard<T>(
+export interface RpcCallDescriptor {
+  readonly capability: "Bootstrap" | "SandboxControl" | "SandboxSession" | "Command";
+  readonly method: string;
+  readonly attributes?: Attributes;
+}
+
+export function guard<T>(
   limiter: CallLimiter | null,
+  descriptor: RpcCallDescriptor,
   body: () => T | Promise<T>,
 ): Promise<T> {
-  let entered = false;
-  try {
-    if (limiter !== null) {
-      limiter.enter();
-      entered = true;
+  return withWideSpan(`sandboxd.rpc ${descriptor.capability}.${descriptor.method}`, {
+    kind: SpanKind.SERVER,
+    attributes: {
+      [SANDBOXD_ATTRIBUTES.rpcCapability]: descriptor.capability,
+      [SANDBOXD_ATTRIBUTES.rpcMethod]: descriptor.method,
+      ...descriptor.attributes,
+    },
+  }, async (span) => {
+    let entered = false;
+    try {
+      if (limiter !== null) {
+        span.setAttribute(SANDBOXD_ATTRIBUTES.rpcLimit, limiter.limit);
+        limiter.enter();
+        entered = true;
+        span.setAttribute(SANDBOXD_ATTRIBUTES.rpcInFlight, limiter.inFlight);
+      }
+      const result = await body();
+      span.setAttribute(SANDBOXD_ATTRIBUTES.rpcOutcome, "succeeded");
+      return result;
+    } catch (thrown) {
+      const rpcError = toRpcError(thrown);
+      const errorAttributes: Attributes = {
+        [SANDBOXD_ATTRIBUTES.rpcOutcome]: "failed",
+        [SANDBOXD_ATTRIBUTES.errorCode]: rpcError.wire.code,
+        [SANDBOXD_ATTRIBUTES.errorRetryable]: rpcError.wire.retryable,
+      };
+      if (thrown instanceof SandboxdException && thrown.internalReason !== undefined) {
+        errorAttributes[SANDBOXD_ATTRIBUTES.errorReason] = thrown.internalReason;
+      }
+      setMainSpanError(errorAttributes);
+      throw stripStack(rpcError);
+    } finally {
+      if (entered) limiter?.exit();
     }
-    return await body();
-  } catch (thrown) {
-    throw stripStack(toRpcError(thrown));
-  } finally {
-    if (entered) limiter?.exit();
-  }
+  });
 }
 
 /**

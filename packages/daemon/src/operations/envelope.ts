@@ -63,6 +63,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import { performance } from "node:perf_hooks";
 
 import type { ErrorCode, SandboxdError, TerminalOperationState } from "@sandboxd/protocol";
 import { createSandboxdError } from "@sandboxd/protocol";
@@ -75,6 +76,11 @@ import type { Journal } from "../journal/db.js";
 import { hashParams } from "../journal/params-hash.js";
 import type { JsonValue } from "../json.js";
 import { SessionMutex } from "../sessions/mutex.js";
+import {
+  SANDBOXD_ATTRIBUTES,
+  definedAttributes,
+  setMainSpanAttributes,
+} from "../telemetry/index.js";
 import type { OperationKind } from "./kinds.js";
 
 // --------------------------------------------------------------------------
@@ -637,8 +643,42 @@ function runOperationInternal<TRecord extends JsonValue, TValue>(
   // serializes per owner, which is what §12's "<= 2 concurrent non-destroyed
   // sandboxes" admission check will need to be atomic against.
   const lockKey = spec.sessionId ?? `owner:${spec.ownerId}`;
+  const waitStartedAt = performance.now();
 
-  return env.mutex.withSessionLock(lockKey, () => runLocked(env, spec, identity));
+  setMainSpanAttributes(definedAttributes([
+    [SANDBOXD_ATTRIBUTES.ownerId, identity.ownerId],
+    [SANDBOXD_ATTRIBUTES.sessionId, identity.sessionId ?? undefined],
+    [SANDBOXD_ATTRIBUTES.operationId, identity.operationId],
+    [SANDBOXD_ATTRIBUTES.operationKind, identity.kind],
+    [SANDBOXD_ATTRIBUTES.operationReplayed, false],
+  ]));
+
+  return env.mutex.withSessionLock(lockKey, async () => {
+    setMainSpanAttributes({
+      [SANDBOXD_ATTRIBUTES.operationMutexWaitMs]: performance.now() - waitStartedAt,
+    });
+    try {
+      const outcome = await runLocked(env, spec, identity);
+      setMainSpanAttributes({
+        [SANDBOXD_ATTRIBUTES.operationOutcome]: outcome.state,
+        [SANDBOXD_ATTRIBUTES.operationReplayed]: outcome.replayed,
+      });
+      return outcome;
+    } catch (error) {
+      const attributes = {
+        [SANDBOXD_ATTRIBUTES.operationOutcome]: operationFailureOutcome(error),
+      };
+      setMainSpanAttributes(attributes);
+      throw error;
+    }
+  });
+}
+
+function operationFailureOutcome<T>(error: T): string {
+  if (error instanceof SandboxdException && error.terminalOutcome !== undefined) {
+    return error.terminalOutcome;
+  }
+  return "failed";
 }
 
 async function runLocked<TRecord extends JsonValue, TValue>(
@@ -651,14 +691,24 @@ async function runLocked<TRecord extends JsonValue, TValue>(
   crash(faults, OPERATION_CRASH_POINTS.beforeAdmit, identity.kind);
 
   // ---- Phase 1: admit (one transaction) --------------------------------
-  const admission = journal.withTx((db) =>
-    admitTransaction(db, spec, identity, clock.now()),
-  ) as Admission<TRecord>;
+  const admitStartedAt = performance.now();
+  let admission: Admission<TRecord>;
+  try {
+    admission = journal.withTx((db) =>
+      admitTransaction(db, spec, identity, clock.now()),
+    ) as Admission<TRecord>;
+  } finally {
+    setMainSpanAttributes({
+      [SANDBOXD_ATTRIBUTES.operationAdmitMs]: performance.now() - admitStartedAt,
+    });
+  }
 
   if (admission.kind === "replay-ledger") {
+    setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.operationReplayed]: true });
     throw ledgerReplayException(admission.state);
   }
   if (admission.kind === "replay-operation") {
+    setMainSpanAttributes({ [SANDBOXD_ATTRIBUTES.operationReplayed]: true });
     if (admission.state !== "succeeded") {
       throw replayFailureException(admission.failureRecord, admission.state);
     }
@@ -678,6 +728,7 @@ async function runLocked<TRecord extends JsonValue, TValue>(
 
   // ---- Phase 2: effect (outside SQLite) --------------------------------
   let record: TRecord;
+  const effectStartedAt = performance.now();
   try {
     record = await spec.effect({
       ...identity,
@@ -688,16 +739,28 @@ async function runLocked<TRecord extends JsonValue, TValue>(
       },
     });
   } catch (error) {
+    setMainSpanAttributes({
+      [SANDBOXD_ATTRIBUTES.operationEffectMs]: performance.now() - effectStartedAt,
+    });
     // A crash point models daemon death: no resolve transaction is written,
     // and the operation row stays `running` for §8.4's recovery.
     if (error instanceof Error && isInjectedCrash(error)) throw error;
-    throw resolveFailure(env, spec, identity, error);
+    const failureResolveStartedAt = performance.now();
+    const resolved = resolveFailure(env, spec, identity, error);
+    setMainSpanAttributes({
+      [SANDBOXD_ATTRIBUTES.operationResolveMs]: performance.now() - failureResolveStartedAt,
+    });
+    throw resolved;
   }
+  setMainSpanAttributes({
+    [SANDBOXD_ATTRIBUTES.operationEffectMs]: performance.now() - effectStartedAt,
+  });
 
   crash(faults, OPERATION_CRASH_POINTS.afterEffect, identity.kind);
 
   // ---- Phase 3: resolve (one transaction) ------------------------------
   let value!: TRecord | TValue;
+  const resolveStartedAt = performance.now();
   journal.withTx((db) => {
     const now = clock.now();
     const outcome = spec.resolve?.({ ...identity, db, now, record });
@@ -710,6 +773,9 @@ async function runLocked<TRecord extends JsonValue, TValue>(
       identity.ownerId,
       identity.operationId,
     );
+  });
+  setMainSpanAttributes({
+    [SANDBOXD_ATTRIBUTES.operationResolveMs]: performance.now() - resolveStartedAt,
   });
 
   crash(faults, OPERATION_CRASH_POINTS.afterResolve, identity.kind);

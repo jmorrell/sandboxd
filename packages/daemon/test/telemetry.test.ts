@@ -5,7 +5,11 @@ import {
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createSandboxdError } from "@sandboxd/protocol";
 
+import { failure } from "../src/errors.js";
+import { CallLimiter } from "../src/rpc/call-limiter.js";
+import { guard } from "../src/rpc/wire-errors.js";
 import {
   SANDBOXD_ATTRIBUTES,
   addMainSpanEvent,
@@ -89,5 +93,59 @@ describe("wide spans", () => {
     expect(span?.status.code).not.toBe(0);
     expect(span?.status.message).toBeUndefined();
     expect(span?.events).toEqual([]);
+  });
+});
+
+describe("RPC wide spans", () => {
+  it("records stable method, admission, identity, and success attributes", async () => {
+    exporter.reset();
+
+    await expect(guard(
+      new CallLimiter(2),
+      {
+        capability: "SandboxSession",
+        method: "inspect",
+        attributes: { [SANDBOXD_ATTRIBUTES.sessionId]: "session-test" },
+      },
+      () => "result",
+    )).resolves.toBe("result");
+    await processor.forceFlush();
+
+    const [span] = exporter.getFinishedSpans();
+    expect(span?.name).toBe("sandboxd.rpc SandboxSession.inspect");
+    expect(span?.attributes).toMatchObject({
+      main: true,
+      "rpc.method": "inspect",
+      "sandboxd.rpc.capability": "SandboxSession",
+      "sandboxd.rpc.in_flight": 1,
+      "sandboxd.rpc.limit": 2,
+      "sandboxd.rpc.outcome": "succeeded",
+      "sandboxd.session.id": "session-test",
+    });
+  });
+
+  it("records only sanitized error fields", async () => {
+    exporter.reset();
+
+    await expect(guard(
+      null,
+      { capability: "Bootstrap", method: "authenticate" },
+      () => {
+        throw failure(createSandboxdError("invalid-reference"), {
+          internalReason: "grant-invalid",
+          cause: new Error("secret grant value"),
+        });
+      },
+    )).rejects.toMatchObject({ wire: { code: "invalid-reference" } });
+    await processor.forceFlush();
+
+    const [span] = exporter.getFinishedSpans();
+    expect(span?.attributes).toMatchObject({
+      "sandboxd.error.code": "invalid-reference",
+      "sandboxd.error.internal_reason": "grant-invalid",
+      "sandboxd.error.retryable": false,
+      "sandboxd.rpc.outcome": "failed",
+    });
+    expect(JSON.stringify(span)).not.toContain("secret grant value");
   });
 });

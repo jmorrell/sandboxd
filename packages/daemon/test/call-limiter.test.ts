@@ -90,7 +90,7 @@ describe("guard integration", () => {
     const gate = deferred();
     let bodyRan = false;
 
-    const pending = guard(limiter, async () => {
+    const pending = guard(limiter, { capability: "Bootstrap", method: "test" }, async () => {
       bodyRan = true;
       await gate.promise;
       return "done";
@@ -108,11 +108,11 @@ describe("guard integration", () => {
   it("never runs the body once the bound is reached", async () => {
     const limiter = new CallLimiter(1);
     const gate = deferred();
-    const held = guard(limiter, () => gate.promise);
+    const held = guard(limiter, { capability: "Bootstrap", method: "test" }, () => gate.promise);
 
     let secondBodyRan = false;
     await expect(
-      guard(limiter, () => {
+      guard(limiter, { capability: "Bootstrap", method: "test" }, () => {
         secondBodyRan = true;
         return "nope";
       }),
@@ -127,7 +127,7 @@ describe("guard integration", () => {
   it("releases the slot when the body throws", async () => {
     const limiter = new CallLimiter(1);
     await expect(
-      guard(limiter, () => {
+      guard(limiter, { capability: "Bootstrap", method: "test" }, () => {
         throw new Error("boom");
       }),
     ).rejects.toBeInstanceOf(Error);
@@ -136,7 +136,7 @@ describe("guard integration", () => {
 
   it("still sanitizes when no limiter owns the call", async () => {
     await expect(
-      guard(null, () => {
+      guard(null, { capability: "Bootstrap", method: "test" }, () => {
         throw new Error("raw /Users/secret");
       }),
     ).rejects.toMatchObject({ wire: { code: "backend-failure" } });

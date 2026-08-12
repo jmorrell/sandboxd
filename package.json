@@ -17,6 +17,7 @@
     "test:mutation:dry": "node scripts/run-mutation.mjs --dryRunOnly",
     "test:soak": "SANDBOXD_SOAK=1 vitest run --config vitest.soak.config.ts",
     "test:integration": "SANDBOXD_IT=1 vitest run --project integration",
+    "telemetry:smoke": "node scripts/telemetry-smoke.mjs",
     "typecheck": "tsc --build && tsc -p tsconfig.tests.json"
   },
   "devDependencies": {
