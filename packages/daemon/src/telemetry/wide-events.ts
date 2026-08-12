@@ -5,7 +5,7 @@ import {
   createContextKey,
   trace,
 } from "@opentelemetry/api";
-import type { Attributes, Link, Span, SpanOptions } from "@opentelemetry/api";
+import type { Attributes, Context, Link, Span, SpanOptions } from "@opentelemetry/api";
 
 import {
   INSTRUMENTATION_NAME,
@@ -20,6 +20,7 @@ export interface WideSpanOptions {
   readonly kind?: SpanKind;
   readonly attributes?: Attributes;
   readonly links?: Link[];
+  readonly parentContext?: Context;
 }
 
 /**
@@ -39,7 +40,8 @@ export function withWideSpan<T>(
   }
   if (options.links !== undefined) spanOptions.links = options.links;
 
-  return tracer.startActiveSpan(name, spanOptions, async (span) => {
+  const parentContext = options.parentContext ?? context.active();
+  return tracer.startActiveSpan(name, spanOptions, parentContext, async (span) => {
     const mainContext = context.active().setValue(MAIN_SPAN_KEY, span);
     try {
       return await context.with(mainContext, () => body(span));

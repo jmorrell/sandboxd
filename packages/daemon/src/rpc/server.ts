@@ -47,6 +47,7 @@ import { RpcSession, WebSocketTransport } from "capnweb";
 
 import type { Clock } from "../clock.js";
 import { STATE_FILE_MODE, STATE_ROOT_MODE } from "../journal/db.js";
+import { RpcSessionTelemetry } from "../telemetry/index.js";
 import { CallLimiter, MAX_IN_FLIGHT_CALLS } from "./call-limiter.js";
 import type { RpcContext, RpcConnectionState } from "./targets.js";
 import { AuthRateLimiter, BootstrapTarget } from "./targets.js";
@@ -158,18 +159,25 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
       return;
     }
     sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-    // A `maxPayload` violation surfaces here; ws closes the socket itself, so
-    // an oversized message costs the offending connection and nothing else.
-    socket.on("error", () => {
-      sockets.delete(socket);
-    });
 
     // §6.2 state that belongs to this connection and no other.
     const connection: RpcConnectionState = {
       auth: new AuthRateLimiter(options.clock),
       calls: new CallLimiter(options.maxInFlightCalls ?? MAX_IN_FLIGHT_CALLS),
+      telemetry: new RpcSessionTelemetry(options.listen.kind),
     };
+    const closeTelemetry = (): void => {
+      sockets.delete(socket);
+      connection.telemetry.end({
+        inFlight: connection.calls.inFlight,
+        peak: connection.calls.peak,
+        rejected: connection.calls.rejected,
+      });
+    };
+    socket.on("close", closeTelemetry);
+    // A `maxPayload` violation surfaces here; ws closes the socket itself, so
+    // an oversized message costs the offending connection and nothing else.
+    socket.on("error", closeTelemetry);
     // `WebSocketTransport` wants a browser-style WebSocket; ws's implements
     // that surface (send/close/addEventListener), which is why no adapter is
     // needed here.

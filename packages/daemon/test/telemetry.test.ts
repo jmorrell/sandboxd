@@ -12,6 +12,7 @@ import { CallLimiter } from "../src/rpc/call-limiter.js";
 import { guard } from "../src/rpc/wire-errors.js";
 import {
   SANDBOXD_ATTRIBUTES,
+  RpcSessionTelemetry,
   addMainSpanEvent,
   linksToMainSpan,
   setMainSpanAttributes,
@@ -97,6 +98,28 @@ describe("wide spans", () => {
 });
 
 describe("RPC wide spans", () => {
+  it("groups calls under a connection root with a stable correlation id", async () => {
+    exporter.reset();
+    const session = new RpcSessionTelemetry("unix");
+
+    await guard(
+      null,
+      { capability: "SandboxControl", method: "capabilities", session },
+      () => "result",
+    );
+    session.end({ inFlight: 0, peak: 1, rejected: 0 });
+    await processor.forceFlush();
+
+    const spans = exporter.getFinishedSpans();
+    const root = spans.find(({ name }) => name === "sandboxd.rpc.session");
+    const call = spans.find(({ name }) => name.endsWith("SandboxControl.capabilities"));
+    expect(call?.spanContext().traceId).toBe(root?.spanContext().traceId);
+    expect(call?.parentSpanContext?.spanId).toBe(root?.spanContext().spanId);
+    expect(call?.attributes[SANDBOXD_ATTRIBUTES.rpcConnectionId]).toBe(
+      root?.attributes[SANDBOXD_ATTRIBUTES.rpcConnectionId],
+    );
+  });
+
   it("records stable method, admission, identity, and success attributes", async () => {
     exporter.reset();
 

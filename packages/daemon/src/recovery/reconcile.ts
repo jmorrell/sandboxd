@@ -56,6 +56,7 @@ import { DAY_MS, pruneOperations } from "../operations/ledger.js";
 import { revokeExpiredRefs, revokeSessionRefs } from "../refs/sturdy-refs.js";
 import type { SandboxRow } from "../sandboxes/rows.js";
 import { TRANSITIONAL_SANDBOX_STATES } from "../sandboxes/state-machine.js";
+import { SANDBOXD_ATTRIBUTES, withWideSpan } from "../telemetry/index.js";
 
 // --------------------------------------------------------------------------
 // Report
@@ -216,7 +217,13 @@ export class Reconciler {
   }
 
   async run(): Promise<ReconcileReport> {
-    const report = emptyReport();
+    return withWideSpan("sandboxd.recovery", {
+      attributes: {
+        [SANDBOXD_ATTRIBUTES.backendName]: this.#backend.id,
+        [SANDBOXD_ATTRIBUTES.backendVersion]: this.#backend.version,
+      },
+    }, async (span) => {
+      const report = emptyReport();
     this.#journal.withTx((db) => {
       appendEvent(db, { sessionId: null, kind: "recovery-started", now: this.#clock.now() });
     });
@@ -253,7 +260,9 @@ export class Reconciler {
       });
     });
 
-    return report;
+      span.setAttributes(recoveryAttributes(report));
+      return report;
+    });
   }
 
   /** Run only the idempotent §13 GC pass during normal daemon operation. */
@@ -1003,6 +1012,26 @@ export class Reconciler {
       return false;
     }
   }
+}
+
+function recoveryAttributes(report: ReconcileReport) {
+  return {
+    "sandboxd.recovery.checkpoints_adopted": report.integrity.checkpointsAdopted,
+    "sandboxd.recovery.checkpoints_abandoned": report.integrity.checkpointsAbandoned,
+    "sandboxd.recovery.temp_files_deleted": report.integrity.tempFilesDeleted,
+    "sandboxd.recovery.commands_terminalized": report.commands.terminalized,
+    "sandboxd.recovery.operations_succeeded": report.commands.operationsSucceeded,
+    "sandboxd.recovery.operations_unknown": report.commands.operationsUnknown,
+    "sandboxd.recovery.expired": report.expired,
+    "sandboxd.recovery.reconnected": report.reconnect.reconnected,
+    "sandboxd.recovery.reconnect_failed": report.reconnect.failed,
+    "sandboxd.recovery.machines_deleted": report.gc.machinesDeleted,
+    "sandboxd.recovery.machines_undeletable": report.gc.machinesUndeletable,
+    "sandboxd.recovery.checkpoints_deleted": report.gc.checkpointsDeleted,
+    "sandboxd.recovery.sandboxes_pruned": report.gc.sandboxesPruned,
+    "sandboxd.recovery.commands_pruned": report.gc.commandsPruned,
+    "sandboxd.recovery.operations_archived": report.gc.operationsArchived,
+  };
 }
 
 /** Run all six §8.4 passes once. */

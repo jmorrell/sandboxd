@@ -59,6 +59,7 @@ import type { SandboxService } from "../sandboxes/service.js";
 import type { WorkspaceService } from "../workspaces/service.js";
 import type { JsonValue } from "../json.js";
 import { SANDBOXD_ATTRIBUTES, definedAttributes } from "../telemetry/index.js";
+import type { RpcSessionTelemetry } from "../telemetry/index.js";
 import type { CommandTarget } from "../targets/command-target.js";
 import type { RestoreDeps } from "../targets/restore.js";
 import { restoreTarget } from "../targets/restore.js";
@@ -80,6 +81,7 @@ import { SandboxdRpcError, guard, toRpcError } from "./wire-errors.js";
 export interface RpcConnectionState {
   readonly auth: AuthRateLimiter;
   readonly calls: CallLimiter;
+  readonly telemetry: RpcSessionTelemetry;
 }
 
 export interface RpcContext {
@@ -191,7 +193,11 @@ export class BootstrapTarget extends RpcTarget {
   }
 
   authenticate(grant: string): Promise<SandboxControlTarget> {
-    return guard(this.#connection.calls, { capability: "Bootstrap", method: "authenticate" }, () => {
+    return guard(this.#connection.calls, {
+      capability: "Bootstrap",
+      method: "authenticate",
+      session: this.#connection.telemetry,
+    }, () => {
       this.#connection.auth.assertNotLocked();
       let ownerId: string;
       try {
@@ -240,7 +246,7 @@ export class SandboxControlTarget extends RpcTarget {
   }
 
   create(request: JsonValue): Promise<CreatedSandboxResponse> {
-    return guard(this.#connection.calls, controlCall("create", this.#ownerId), async () => {
+    return guard(this.#connection.calls, controlCall("create", this.#ownerId, this.#connection.telemetry), async () => {
       const req = validate<Parameters<SandboxService["create"]>[1]>(
         CreateSandboxRequestSchema,
         request,
@@ -265,7 +271,7 @@ export class SandboxControlTarget extends RpcTarget {
    * every failure returns the single error `invalid-reference`.
    */
   restore(ref: JsonValue): Promise<RestoredTargetResponse> {
-    return guard(this.#connection.calls, controlCall("restore", this.#ownerId), () => {
+    return guard(this.#connection.calls, controlCall("restore", this.#ownerId, this.#connection.telemetry), () => {
       const restored = restoreTarget(
         targetContext(this.#ctx),
         asRestoreRef(ref),
@@ -290,16 +296,17 @@ export class SandboxControlTarget extends RpcTarget {
   capabilities(): Promise<BackendCapabilities> {
     return guard(
       this.#connection.calls,
-      controlCall("capabilities", this.#ownerId),
+      controlCall("capabilities", this.#ownerId, this.#connection.telemetry),
       () => this.#ctx.capabilities,
     );
   }
 }
 
-function controlCall(method: string, ownerId: string) {
+function controlCall(method: string, ownerId: string, session: RpcSessionTelemetry) {
   return {
     capability: "SandboxControl" as const,
     method,
+    session,
     attributes: { [SANDBOXD_ATTRIBUTES.ownerId]: ownerId },
   };
 }
@@ -348,12 +355,12 @@ export class SessionRpcTarget extends RpcTarget {
   }
 
   inspect(): Promise<SandboxInfo> {
-    return guard(this.#connection.calls, sessionCall("inspect", this.#target), () =>
+    return guard(this.#connection.calls, sessionCall("inspect", this.#target, this.#connection.telemetry), () =>
       this.#target.inspect());
   }
 
   exposedPort(guestPort: JsonValue): Promise<ExposedPort> {
-    return guard(this.#connection.calls, sessionCall("exposedPort", this.#target), () => {
+    return guard(this.#connection.calls, sessionCall("exposedPort", this.#target, this.#connection.telemetry), () => {
       if (guestPort !== 8787) {
         throw failure(createSandboxdError("invalid-argument"), {
           internalReason: "guest-port-invalid",
@@ -364,17 +371,17 @@ export class SessionRpcTarget extends RpcTarget {
   }
 
   stop(operationId: JsonValue): Promise<SandboxInfo> {
-    return guard(this.#connection.calls, sessionCall("stop", this.#target), () =>
+    return guard(this.#connection.calls, sessionCall("stop", this.#target, this.#connection.telemetry), () =>
       this.#target.stop(asOperationId(operationId)));
   }
 
   start(operationId: JsonValue): Promise<SandboxInfo> {
-    return guard(this.#connection.calls, sessionCall("start", this.#target), () =>
+    return guard(this.#connection.calls, sessionCall("start", this.#target, this.#connection.telemetry), () =>
       this.#target.start(asOperationId(operationId)));
   }
 
   destroy(request: JsonValue): Promise<DestroyResult> {
-    return guard(this.#connection.calls, sessionCall("destroy", this.#target), () => {
+    return guard(this.#connection.calls, sessionCall("destroy", this.#target, this.#connection.telemetry), () => {
       const req = validate<{ operationId: string; discardWorkspace?: boolean | undefined }>(
         DestroySandboxRequestSchema,
         request,
@@ -392,14 +399,14 @@ export class SessionRpcTarget extends RpcTarget {
 
   /** §6 [R1-2]: requires `command.read` and `command.session_id === session_id`. */
   command(commandId: JsonValue): Promise<CommandRpcTarget> {
-    return guard(this.#connection.calls, sessionCall("command", this.#target), async () => {
+    return guard(this.#connection.calls, sessionCall("command", this.#target, this.#connection.telemetry), async () => {
       const id = validate<string>(CommandIdSchema, commandId, "command-id-invalid");
       return new CommandRpcTarget(this.#ctx, this.#connection, await this.#target.command(id));
     });
   }
 
   startCommand(request: JsonValue): Promise<StartedCommandResponse> {
-    return guard(this.#connection.calls, sessionCall("startCommand", this.#target), async () => {
+    return guard(this.#connection.calls, sessionCall("startCommand", this.#target, this.#connection.telemetry), async () => {
       const req = validate<ExecRequest>(ExecRequestSchema, request, "exec-request-invalid");
       const created = await this.#target.startCommand(req);
       const command = await this.#target.command(created.commandId);
@@ -412,12 +419,12 @@ export class SessionRpcTarget extends RpcTarget {
   }
 
   listCommands(): Promise<CommandInfo[]> {
-    return guard(this.#connection.calls, sessionCall("listCommands", this.#target), () =>
+    return guard(this.#connection.calls, sessionCall("listCommands", this.#target, this.#connection.telemetry), () =>
       this.#target.listCommands());
   }
 
   putWorkspace(request: JsonValue, archive: ArchiveStream): Promise<WorkspaceRevision> {
-    return guard(this.#connection.calls, sessionCall("putWorkspace", this.#target), () => {
+    return guard(this.#connection.calls, sessionCall("putWorkspace", this.#target, this.#connection.telemetry), () => {
       const req = validate<PutWorkspaceRequest>(
         PutWorkspaceRequestSchema,
         request,
@@ -428,27 +435,28 @@ export class SessionRpcTarget extends RpcTarget {
   }
 
   getWorkspace(): Promise<ArchiveStream> {
-    return guard(this.#connection.calls, sessionCall("getWorkspace", this.#target), () =>
+    return guard(this.#connection.calls, sessionCall("getWorkspace", this.#target, this.#connection.telemetry), () =>
       this.#target.getWorkspace());
   }
 
   checkpointWorkspace(operationId: JsonValue): Promise<WorkspaceCheckpoint> {
-    return guard(this.#connection.calls, sessionCall("checkpointWorkspace", this.#target), () =>
+    return guard(this.#connection.calls, sessionCall("checkpointWorkspace", this.#target, this.#connection.telemetry), () =>
       this.#target.checkpointWorkspace(asOperationId(operationId)));
   }
 
   restoreWorkspaceCheckpoint(operationId: JsonValue, checkpointId: JsonValue): Promise<WorkspaceRevision> {
-    return guard(this.#connection.calls, sessionCall("restoreWorkspaceCheckpoint", this.#target), () => this.#target.restoreWorkspaceCheckpoint(
+    return guard(this.#connection.calls, sessionCall("restoreWorkspaceCheckpoint", this.#target, this.#connection.telemetry), () => this.#target.restoreWorkspaceCheckpoint(
       asOperationId(operationId),
       validate<string>(CheckpointIdSchema, checkpointId, "checkpoint-id-invalid"),
     ));
   }
 }
 
-function sessionCall(method: string, target: SessionTarget) {
+function sessionCall(method: string, target: SessionTarget, session: RpcSessionTelemetry) {
   return {
     capability: "SandboxSession" as const,
     method,
+    session,
     attributes: definedAttributes([
       [SANDBOXD_ATTRIBUTES.ownerId, target.ownerId],
       [SANDBOXD_ATTRIBUTES.sessionId, target.sessionId],
@@ -501,18 +509,18 @@ export class CommandRpcTarget extends RpcTarget {
   }
 
   inspect(): Promise<CommandInfo> {
-    return guard(this.#connection.calls, commandCall("inspect", this.#target), () =>
+    return guard(this.#connection.calls, commandCall("inspect", this.#target, this.#connection.telemetry), () =>
       this.#target.inspect());
   }
 
   /** Wait for terminal state without requiring the caller to drain events. */
   wait(): Promise<CommandInfo> {
-    return guard(this.#connection.calls, commandCall("wait", this.#target), () =>
+    return guard(this.#connection.calls, commandCall("wait", this.#target, this.#connection.telemetry), () =>
       this.#target.wait());
   }
 
   readOutput(request: JsonValue): Promise<CommandOutput> {
-    return guard(this.#connection.calls, commandCall("readOutput", this.#target), async () => {
+    return guard(this.#connection.calls, commandCall("readOutput", this.#target, this.#connection.telemetry), async () => {
       const req = validate<{ maxBytes?: number | undefined }>(
         ReadOutputRequestSchema,
         request ?? {},
@@ -523,7 +531,7 @@ export class CommandRpcTarget extends RpcTarget {
   }
 
   followOutput(): Promise<ReadableStream<CommandOutputEvent>> {
-    return guard(this.#connection.calls, commandCall("followOutput", this.#target), async () => {
+    return guard(this.#connection.calls, commandCall("followOutput", this.#target, this.#connection.telemetry), async () => {
       const subscription = await this.#target.followOutput();
       return toReadableStream(subscription, this.#ctx);
     });
@@ -531,16 +539,17 @@ export class CommandRpcTarget extends RpcTarget {
 
   /** §6, §9.4. `cancel` is a write (§8.7), so a stale ref is `fenced`. */
   cancel(operationId: JsonValue): Promise<CommandInfo> {
-    return guard(this.#connection.calls, commandCall("cancel", this.#target), () =>
+    return guard(this.#connection.calls, commandCall("cancel", this.#target, this.#connection.telemetry), () =>
       this.#target.cancel(asOperationId(operationId)),
     );
   }
 }
 
-function commandCall(method: string, target: CommandTarget) {
+function commandCall(method: string, target: CommandTarget, session: RpcSessionTelemetry) {
   return {
     capability: "Command" as const,
     method,
+    session,
     attributes: definedAttributes([
       [SANDBOXD_ATTRIBUTES.ownerId, target.ownerId],
       [SANDBOXD_ATTRIBUTES.sessionId, target.sessionId],

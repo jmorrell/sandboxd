@@ -10,6 +10,7 @@
 
 import type { Clock, TimerHandle } from "./clock.js";
 import type { Journal } from "./journal/db.js";
+import { withWideSpan } from "./telemetry/index.js";
 
 export const MAINTENANCE_INTERVAL_MS = 60_000;
 
@@ -63,28 +64,44 @@ export class MaintenanceLoop {
   }
 
   async #sweep(): Promise<void> {
-    const rows = this.#journal.queryAll<{ session_id: string }>(
-      `SELECT session_id FROM sandboxes
-        WHERE state IN ('ready', 'stopped') AND expires_at <= ?
-        ORDER BY expires_at, session_id`,
-      this.#clock.now(),
-    );
+    return withWideSpan("sandboxd.maintenance", {}, async (span) => {
+      const rows = this.#journal.queryAll<{ session_id: string }>(
+        `SELECT session_id FROM sandboxes
+          WHERE state IN ('ready', 'stopped') AND expires_at <= ?
+          ORDER BY expires_at, session_id`,
+        this.#clock.now(),
+      );
+      let expired = 0;
+      let expireFailed = 0;
 
-    for (const row of rows) {
-      // Expiry is best effort. One backend or checkpoint failure must not
-      // prevent another overdue sandbox, nor retention, from being serviced.
-      try {
-        await this.#expire(row.session_id);
-      } catch {
-        // The lifecycle path journals its own truthful failure state.
+      for (const row of rows) {
+        // Expiry is best effort. One backend or checkpoint failure must not
+        // prevent another overdue sandbox, nor retention, from being serviced.
+        try {
+          await this.#expire(row.session_id);
+          expired += 1;
+        } catch {
+          expireFailed += 1;
+          // The lifecycle path journals its own truthful failure state.
+        }
       }
-    }
 
-    try {
-      await this.#collectGarbage();
-    } catch {
-      // Startup reconciliation retries every durable cleanup item. A runtime
-      // maintenance failure is likewise retried by the next sweep.
-    }
+      let garbageCollection = "succeeded";
+      try {
+        await this.#collectGarbage();
+      } catch {
+        garbageCollection = "failed";
+        // Startup reconciliation retries every durable cleanup item. A runtime
+        // maintenance failure is likewise retried by the next sweep.
+      }
+      span.setAttributes({
+        "sandboxd.maintenance.overdue": rows.length,
+        "sandboxd.maintenance.expired": expired,
+        "sandboxd.maintenance.expire_failed": expireFailed,
+        "sandboxd.maintenance.garbage_collection": garbageCollection,
+        "sandboxd.maintenance.outcome":
+          expireFailed === 0 && garbageCollection === "succeeded" ? "succeeded" : "partial",
+      });
+    });
   }
 }

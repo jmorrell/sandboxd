@@ -23,6 +23,7 @@ export const SANDBOXD_ATTRIBUTES = Object.freeze({
   operationEffectMs: "sandboxd.operation.effect_ms",
   operationResolveMs: "sandboxd.operation.resolve_ms",
   rpcCapability: "sandboxd.rpc.capability",
+  rpcConnectionId: "sandboxd.rpc.connection.id",
   rpcMethod: "rpc.method",
   rpcOutcome: "sandboxd.rpc.outcome",
   rpcInFlight: "sandboxd.rpc.in_flight",

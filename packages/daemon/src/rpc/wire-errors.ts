@@ -47,6 +47,7 @@ import {
   withWideSpan,
 } from "../telemetry/index.js";
 import type { Attributes } from "@opentelemetry/api";
+import type { RpcSessionTelemetry } from "../telemetry/index.js";
 import type { CallLimiter } from "./call-limiter.js";
 
 /** Marks an error that has already been reduced to a protocol error. */
@@ -125,6 +126,7 @@ export interface RpcCallDescriptor {
   readonly capability: "Bootstrap" | "SandboxControl" | "SandboxSession" | "Command";
   readonly method: string;
   readonly attributes?: Attributes;
+  readonly session?: RpcSessionTelemetry;
 }
 
 export function guard<T>(
@@ -132,14 +134,18 @@ export function guard<T>(
   descriptor: RpcCallDescriptor,
   body: () => T | Promise<T>,
 ): Promise<T> {
-  return withWideSpan(`sandboxd.rpc ${descriptor.capability}.${descriptor.method}`, {
-    kind: SpanKind.SERVER,
-    attributes: {
-      [SANDBOXD_ATTRIBUTES.rpcCapability]: descriptor.capability,
-      [SANDBOXD_ATTRIBUTES.rpcMethod]: descriptor.method,
-      ...descriptor.attributes,
-    },
-  }, async (span) => {
+  const attributes: Attributes = {
+    [SANDBOXD_ATTRIBUTES.rpcCapability]: descriptor.capability,
+    [SANDBOXD_ATTRIBUTES.rpcMethod]: descriptor.method,
+    ...descriptor.attributes,
+  };
+  if (descriptor.session !== undefined) {
+    attributes[SANDBOXD_ATTRIBUTES.rpcConnectionId] = descriptor.session.connectionId;
+  }
+  const spanOptions = descriptor.session === undefined
+    ? { kind: SpanKind.SERVER, attributes }
+    : { kind: SpanKind.SERVER, attributes, parentContext: descriptor.session.context };
+  return withWideSpan(`sandboxd.rpc ${descriptor.capability}.${descriptor.method}`, spanOptions, async (span) => {
     let entered = false;
     try {
       if (limiter !== null) {

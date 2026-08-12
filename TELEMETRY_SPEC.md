@@ -27,6 +27,7 @@ dimensions.
 
 | Span | Lifetime |
 |---|---|
+| `sandboxd.rpc.session` | One accepted WebSocket connection through close |
 | `sandboxd.rpc <method>` | One concrete capability method invocation |
 | `sandboxd.command` | Durable command acceptance through terminal state |
 | `sandboxd.recovery` | One complete startup reconciliation |
@@ -34,10 +35,17 @@ dimensions.
 | `sandboxd.start` | Daemon assembly through a listening RPC endpoint |
 | `sandboxd.stop` | Shutdown request through drained services and telemetry |
 
+`sandboxd.rpc.session` is the root for calls on one client connection. It and
+every child RPC span carry the same generated `sandboxd.rpc.connection.id`.
+RPC spans additionally carry the owner, sandbox session, and command IDs once
+known, so data remains queryable even if traces are sampled or split. A future
+implementation may rotate a very long connection into fixed-duration root
+segments; every segment and child retains the same connection ID.
+
 An RPC span is the main wide event for an RPC-triggered operation. Domain code
 enriches that exact span through a handle stored in OpenTelemetry context even
-if a child span becomes active. Work without an RPC parent starts its own root
-span.
+if a child span becomes active. Startup and recovery use a separate trace from
+runtime client sessions.
 
 A managed command can outlive the launch RPC. Its lifetime span is linked to
 the launch span instead of remaining its child. Guest commands never inherit
