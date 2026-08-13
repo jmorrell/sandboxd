@@ -12,19 +12,38 @@ describe("OpenCode workspace archive", () => {
     try {
       mkdirSync(join(root, "src"));
       mkdirSync(join(root, ".git"));
+      mkdirSync(join(root, ".git", "info"));
       mkdirSync(join(root, "node_modules"));
       mkdirSync(join(root, ".sandboxd"));
       writeFileSync(join(root, "src", "main.ts"), "export {}\n");
       writeFileSync(join(root, ".git", "config"), "secret");
+      writeFileSync(join(root, ".git", "info", "exclude"), "*.local\n");
       writeFileSync(join(root, "node_modules", "ignored"), "ignored");
       symlinkSync("src/main.ts", join(root, "linked.ts"));
 
       const result = buildWorkspaceArchive(root);
       const summary = validateTarGzipArchive(result.archive);
       expect(result.compressedSizeBytes).toBe(result.archive.byteLength);
-      expect(result.expandedSizeBytes).toBe(Buffer.byteLength("export {}\n"));
-      expect(summary.entries.map((entry) => entry.path)).toEqual(["src/", "src/main.ts"]);
+      expect(result.expandedSizeBytes).toBe(Buffer.byteLength("secret*.local\n.sandboxd/\nexport {}\n"));
+      expect(summary.entries.map((entry) => entry.path)).toEqual([
+        ".git/",
+        ".git/config",
+        ".git/info/",
+        ".git/info/exclude",
+        "src/",
+        "src/main.ts",
+      ]);
       expect(summary.expandedBytes).toBe(result.expandedSizeBytes);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects linked Git worktrees whose metadata points outside the checkout", () => {
+    const root = mkdtempSync(join(tmpdir(), "sandboxd-opencode-linked-worktree-"));
+    try {
+      writeFileSync(join(root, ".git"), "gitdir: /host-only/path\n");
+      expect(() => buildWorkspaceArchive(root)).toThrow("linked Git worktrees are not yet supported");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

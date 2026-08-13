@@ -13,10 +13,12 @@ current OpenCode session and operate entirely inside its `/workspace`; they do
 not read or modify the host checkout.
 
 On first use, the plugin uploads the current OpenCode worktree into the new
-sandbox. It excludes `.git`, `.sandboxd`, `node_modules`, symbolic links, and
-special files. Materialization is retried while the workspace generation is
-zero, but an initialized workspace is never overwritten when the plugin
-reconnects.
+sandbox. It excludes `.sandboxd`, `node_modules`, symbolic links, and special
+files. Git metadata is copied so each session can branch and commit
+independently. Linked Git worktrees are rejected for now because their `.git`
+file points to metadata outside the uploaded checkout. Materialization is
+retried while the workspace generation is zero, but an initialized workspace
+is never overwritten when the plugin reconnects.
 
 The session association lives only in bounded sandbox tags. A later plugin
 process discovers the same sandbox from those tags; there is no authoritative

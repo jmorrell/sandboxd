@@ -19,6 +19,8 @@ import type {
 } from "./plugin.js";
 import { buildWorkspaceArchive } from "./workspace-archive.js";
 
+const ARCHIVE_CHUNK_BYTES = 256 * 1024;
+
 export const SANDBOXD_MANAGED_BY_TAG = "managed-by";
 export const SANDBOXD_PROJECT_TAG = "opencode.project-id";
 export const SANDBOXD_SESSION_TAG = "opencode.session-id";
@@ -151,12 +153,7 @@ export class SandboxdSessionManager {
       compressedSizeBytes: archive.compressedSizeBytes,
       expandedSizeBytes: archive.expandedSizeBytes,
       gzip: true,
-    }, new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(archive.archive);
-        controller.close();
-      },
-    }));
+    }, archiveStream(archive.archive));
   }
 
   async #startIfStopped(
@@ -188,6 +185,21 @@ export class SandboxdSessionManager {
     });
     return this.#controlPromise;
   }
+}
+
+export function archiveStream(archive: Uint8Array): ReadableStream<Uint8Array> {
+  let offset = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= archive.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(offset + ARCHIVE_CHUNK_BYTES, archive.byteLength);
+      controller.enqueue(archive.subarray(offset, end));
+      offset = end;
+    },
+  });
 }
 
 export function tagsFor(context: SandboxSessionContext): SandboxTags {

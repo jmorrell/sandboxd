@@ -12,6 +12,7 @@ import {
   SANDBOXD_PROJECT_TAG,
   SANDBOXD_SESSION_TAG,
   SandboxdSessionManager,
+  archiveStream,
   tagsFor,
   type SandboxSessionContext,
 } from "../src/session-manager.js";
@@ -94,6 +95,13 @@ function fixture(options: {
 }
 
 describe("SandboxdSessionManager", () => {
+  it("streams workspace archives below the RPC frame limit", async () => {
+    const bytes = new Uint8Array(600 * 1024);
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of archiveStream(bytes)) chunks.push(chunk);
+    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([256 * 1024, 256 * 1024, 88 * 1024]);
+  });
+
   it("uses the three durable tags and single-flights provisioning", async () => {
     const f = fixture();
     const manager = new SandboxdSessionManager(f.dependencies, f.connection);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -13,7 +13,8 @@ import {
 } from "@sandboxd/protocol";
 
 const BLOCK = 512;
-const EXCLUDED = new Set([".git", ".sandboxd", "node_modules"]);
+const EXCLUDED = new Set([".sandboxd", "node_modules"]);
+const SANDBOXD_GIT_EXCLUDE = ".sandboxd/";
 
 export interface WorkspaceArchive {
   readonly archive: Uint8Array;
@@ -24,6 +25,12 @@ export interface WorkspaceArchive {
 
 /** Build the portable ustar subset accepted by sandboxd's archive validator. */
 export function buildWorkspaceArchive(root: string): WorkspaceArchive {
+  const gitMetadata = lstatSync(join(root, ".git"), { throwIfNoEntry: false });
+  if (gitMetadata?.isFile()) {
+    throw new Error(
+      "linked Git worktrees are not yet supported; run OpenCode from the repository's primary checkout",
+    );
+  }
   const blocks: Uint8Array[] = [];
   let expandedSizeBytes = 0;
   let entries = 0;
@@ -43,7 +50,8 @@ export function buildWorkspaceArchive(root: string): WorkspaceArchive {
       for (const name of readdirSync(absolutePath).sort()) add(`${relativePath}/${name}`, join(absolutePath, name));
       return;
     }
-    const data = new Uint8Array(readFileSync(absolutePath));
+    let data: Uint8Array = new Uint8Array(readFileSync(absolutePath));
+    if (relativePath === ".git/info/exclude") data = withSandboxdGitExclude(data);
     if (data.byteLength > MAX_TRANSFER_FILE_BYTES) throw new Error("workspace file exceeds portable limits");
     expandedSizeBytes += data.byteLength;
     if (expandedSizeBytes > MAX_EXPANDED_TRANSFER_BYTES) throw new Error("workspace archive exceeds expanded limit");
@@ -54,6 +62,21 @@ export function buildWorkspaceArchive(root: string): WorkspaceArchive {
   };
 
   for (const name of readdirSync(root).sort()) add(name, join(root, name));
+  if (gitMetadata?.isDirectory() && !existsSync(join(root, ".git", "info", "exclude"))) {
+    const infoPath = join(root, ".git", "info");
+    if (!existsSync(infoPath)) {
+      entries += 1;
+      if (entries > MAX_TRANSFER_ENTRIES) throw new Error("workspace archive has too many entries");
+      blocks.push(header(".git/info/", 0, 0o755, "5"));
+    }
+    const data = new TextEncoder().encode(`${SANDBOXD_GIT_EXCLUDE}\n`);
+    entries += 1;
+    expandedSizeBytes += data.byteLength;
+    if (entries > MAX_TRANSFER_ENTRIES) throw new Error("workspace archive has too many entries");
+    blocks.push(header(".git/info/exclude", data.byteLength, 0o644, "0"), data);
+    const padding = (BLOCK - (data.byteLength % BLOCK)) % BLOCK;
+    if (padding > 0) blocks.push(new Uint8Array(padding));
+  }
   blocks.push(new Uint8Array(BLOCK * 2));
   const tar = concat(blocks);
   const archive = new Uint8Array(gzipSync(tar));
@@ -64,6 +87,13 @@ export function buildWorkspaceArchive(root: string): WorkspaceArchive {
     compressedSizeBytes: archive.byteLength,
     expandedSizeBytes,
   };
+}
+
+function withSandboxdGitExclude(data: Uint8Array): Uint8Array {
+  const current = new TextDecoder().decode(data);
+  if (current.split(/\r?\n/u).includes(SANDBOXD_GIT_EXCLUDE)) return data;
+  const separator = current.length === 0 || current.endsWith("\n") ? "" : "\n";
+  return new TextEncoder().encode(`${current}${separator}${SANDBOXD_GIT_EXCLUDE}\n`);
 }
 
 function header(path: string, size: number, mode: number, type: "0" | "5"): Uint8Array {
