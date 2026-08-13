@@ -17,6 +17,7 @@ export * from "./capabilities.js";
 export * from "./schemas/sandbox.js";
 export * from "./schemas/command.js";
 export * from "./schemas/workspace.js";
+export * from "./schemas/files.js";
 export * from "./schemas/preview.js";
 export * from "./schemas/restored-target.js";
 export * from "./interfaces.js";

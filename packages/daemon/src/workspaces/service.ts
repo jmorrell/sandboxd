@@ -7,6 +7,7 @@ import type {
   WorkspaceCheckpoint,
   PutWorkspaceRequest,
   WorkspaceRevision,
+  FileWriteRequest,
 } from "@sandboxd/protocol";
 import {
   CHECKPOINT_BUDGET_BYTES_PER_SANDBOX,
@@ -15,6 +16,7 @@ import {
   PutWorkspaceRequestSchema,
   WorkspaceRevisionSchema,
   WorkspaceCheckpointSchema,
+  FileWriteRequestSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -28,6 +30,7 @@ import { durableRenameSync, writeFileAtomicSync } from "../journal/db.js";
 import type { JsonObject } from "../json.js";
 import { runOperation } from "../operations/envelope.js";
 import { requireSandboxRow } from "../sandboxes/rows.js";
+import { touchSandboxActivity } from "../sandboxes/activity.js";
 import { assertAdmissible } from "../sandboxes/state-machine.js";
 import type { SessionMutex } from "../sessions/mutex.js";
 import {
@@ -540,6 +543,61 @@ export class WorkspaceService {
       return new ReadableStream<Uint8Array>({
         start(controller) { controller.enqueue(archive); controller.close(); },
       });
+    });
+  }
+
+  async readFile(context: WorkspaceRequestContext, path: string, maxBytes: number): Promise<Uint8Array> {
+    return this.#mutex.withSessionLock(context.sessionId, async () => {
+      const row = this.#journal.withTx((db) => {
+        const current = requireSandboxRow(db, context.sessionId);
+        if (current.owner_id !== context.ownerId) throw failure(createSandboxdError("invalid-reference"), { internalReason: "workspace-owner-mismatch" });
+        assertAdmissible(current.state, "write-file");
+        touchSandboxActivity(db, context.sessionId, this.#env.clock.now());
+        return current;
+      });
+      return this.#backend.machineHandle(row.machine_name).readFile(path, maxBytes);
+    });
+  }
+
+  /** Atomically replace one user file through the durable operation envelope. */
+  async writeFile(context: WorkspaceRequestContext, request: FileWriteRequest): Promise<void> {
+    const parsed = FileWriteRequestSchema.safeParse(request);
+    if (!parsed.success) throw failure(createSandboxdError("invalid-argument"), { internalReason: "file-write-request-invalid" });
+    const params: JsonObject = {
+      path: parsed.data.path,
+      sizeBytes: parsed.data.data.byteLength,
+      digest: createHash("sha256").update(parsed.data.data).digest("hex"),
+    };
+    let machineName = "";
+    await runOperation<JsonObject, void>(this.#env, {
+      ownerId: context.ownerId,
+      operationId: parsed.data.operationId,
+      kind: "write-file",
+      sessionId: context.sessionId,
+      fencingGeneration: context.fencingGeneration,
+      params,
+      touchActivity: true,
+      admit: (ctx) => {
+        const row = requireSandboxRow(ctx.db, context.sessionId);
+        assertAdmissible(row.state, "write-file");
+        machineName = row.machine_name;
+      },
+      effect: async () => {
+        const handle = this.#backend.machineHandle(machineName);
+        const prefix = this.#backend.guestPathPrefix(machineName);
+        const resolve = (p: string) => prefix === null ? p : `${prefix}${p}`;
+        const directory = parsed.data.path.slice(0, parsed.data.path.lastIndexOf("/")) || "/workspace";
+        const temporary = `${directory}/.sandboxd-file-${randomBytes(12).toString("hex")}.tmp`;
+        try {
+          await handle.writeFile(temporary, parsed.data.data, 0o600);
+          const moved = await handle.exec(["/bin/mv", "-f", "--", resolve(temporary), resolve(parsed.data.path)], { timeoutSeconds: 10 });
+          if (moved.exitCode !== 0) throw failure(createSandboxdError("backend-failure", { retryable: false }), { internalReason: "file-rename-failed" });
+          return {};
+        } finally {
+          await handle.exec(["/bin/rm", "-f", "--", resolve(temporary)], { timeoutSeconds: 10 }).catch(() => undefined);
+        }
+      },
+      materialize: () => undefined,
     });
   }
 

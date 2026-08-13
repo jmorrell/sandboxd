@@ -16,7 +16,7 @@ const RPC_METHODS = new Set([
 ]);
 
 const OPERATION_KINDS = new Set([
-  "create", "exec", "cancel", "put-workspace", "checkpoint-workspace",
+  "create", "exec", "cancel", "put-workspace", "checkpoint-workspace", "write-file",
   "restore-checkpoint", "stop", "start", "destroy", "fence-advance", "test-effect",
 ]);
 

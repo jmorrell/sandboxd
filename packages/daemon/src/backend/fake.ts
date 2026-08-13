@@ -15,15 +15,18 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { JOB_ROOT, parseJobState } from "../commands/job-runner.js";
 import { writeFileAtomicSync } from "../journal/db.js";
+import { FileTooLargeError } from "./types.js";
 import type {
   DiskRecord,
   ExecOptions,
@@ -172,12 +175,16 @@ class FakeMachineHandle implements MachineHandle {
     return this.#backend.deleteMachine(this.machineName);
   }
 
-  readFile(path: string): Promise<Uint8Array> {
-    return this.#backend.readFile(this.machineName, path);
+  readFile(path: string, maxBytes?: number): Promise<Uint8Array> {
+    return this.#backend.readFile(this.machineName, path, maxBytes);
   }
 
   writeFile(path: string, data: Uint8Array, mode?: number): Promise<void> {
     return this.#backend.writeFile(this.machineName, path, data, mode);
+  }
+
+  realpath(path: string): Promise<string> {
+    return this.#backend.realpath(this.machineName, path);
   }
 
   execStream(argv: readonly string[], options?: ExecOptions): Promise<ExecStream> {
@@ -299,12 +306,19 @@ export class FakeBackend implements SandboxBackend {
     rmSync(this.host.diskPath(machineName), { recursive: true, force: true });
   }
 
-  async readFile(machineName: string, path: string): Promise<Uint8Array> {
+  async readFile(machineName: string, path: string, maxBytes?: number): Promise<Uint8Array> {
     const injected = this.#guard<Uint8Array>("readFile");
     if (injected !== undefined) return injected;
-    const hostPath = guestToHost(this.host.diskPath(machineName), path);
+    const root = this.host.diskPath(machineName);
+    const hostPath = existingGuestToHost(root, path);
     const held = this.#heldJobStates.get(hostPath);
-    if (held !== undefined) return held.slice();
+    if (held !== undefined) {
+      if (maxBytes !== undefined && held.byteLength > maxBytes) throw new FileTooLargeError();
+      return held.slice();
+    }
+    if (maxBytes !== undefined && statSync(hostPath).size > maxBytes) {
+      throw new FileTooLargeError();
+    }
     return new Uint8Array(readFileSync(hostPath));
   }
 
@@ -316,7 +330,19 @@ export class FakeBackend implements SandboxBackend {
   ): Promise<void> {
     const injected = this.#guard<void>("writeFile");
     if (injected !== undefined) return injected;
-    writeFileSync(guestToHost(this.host.diskPath(machineName), path), data, { mode });
+    writeFileSync(writableGuestToHost(this.host.diskPath(machineName), path), data, { mode });
+  }
+
+  async realpath(machineName: string, path: string): Promise<string> {
+    const root = this.host.diskPath(machineName);
+    const resolvedRoot = realpathSync(root);
+    const resolved = realpathSync(guestToHost(root, path));
+    const fromRoot = relative(resolvedRoot, resolved);
+    if (fromRoot === "") return "/";
+    if (fromRoot === ".." || fromRoot.startsWith("../") || isAbsolute(fromRoot)) {
+      return resolved;
+    }
+    return `/${fromRoot}`;
   }
 
 
@@ -504,6 +530,26 @@ function guestToHost(root: string, guestPath: string): string {
     throw new Error("guest path escapes machine root");
   }
   return target;
+}
+
+function existingGuestToHost(root: string, guestPath: string): string {
+  const target = realpathSync(guestToHost(root, guestPath));
+  assertInsideFakeRoot(realpathSync(root), target);
+  return target;
+}
+
+function writableGuestToHost(root: string, guestPath: string): string {
+  const lexical = guestToHost(root, guestPath);
+  const parent = realpathSync(dirname(lexical));
+  assertInsideFakeRoot(realpathSync(root), parent);
+  return join(parent, basename(lexical));
+}
+
+function assertInsideFakeRoot(root: string, target: string): void {
+  const fromRoot = relative(root, target);
+  if (fromRoot === ".." || fromRoot.startsWith("../") || isAbsolute(fromRoot)) {
+    throw new Error("guest path escapes machine root through a symlink");
+  }
 }
 
 function makeChildStream(

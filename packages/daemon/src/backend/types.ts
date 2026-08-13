@@ -61,15 +61,29 @@ export interface ExecResult {
   readonly stderr: Uint8Array;
 }
 
+/** Internal signal used when a bounded guest-file read would exceed its cap. */
+export class FileTooLargeError extends Error {
+  constructor() {
+    super("guest file exceeds the requested bound");
+    this.name = "FileTooLargeError";
+  }
+}
+
 export interface MachineHandle {
   readonly machineName: string;
   stop(): Promise<void>;
   deleteMachine(): Promise<void>;
 
-  /** Read one guest file without exposing a backend host path. */
-  readFile(path: string): Promise<Uint8Array>;
+  /**
+   * Read one guest file without exposing a backend host path. When a bound is
+   * supplied, implementations must reject an oversized file before returning
+   * its bytes (and therefore before allocating an unbounded payload).
+   */
+  readFile(path: string, maxBytes?: number): Promise<Uint8Array>;
   /** Write one guest file without exposing a backend host path. */
   writeFile(path: string, data: Uint8Array, mode?: number): Promise<void>;
+  /** Resolve an existing guest path through symlinks without a shell. */
+  realpath(path: string): Promise<string>;
 
   /**
    * Run a short control operation and collect its output.

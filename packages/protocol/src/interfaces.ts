@@ -32,6 +32,7 @@ import type {
   WorkspaceCheckpoint,
   WorkspaceRevision,
 } from "./schemas/workspace.js";
+import type { FileReadRequest, FileWriteRequest } from "./schemas/files.js";
 
 /** A stream of raw archive bytes (`putWorkspace` / `getWorkspace`). */
 export type ArchiveStream = ReadableStream<Uint8Array>;
@@ -95,6 +96,8 @@ export interface SandboxSession {
     operationId: string,
     checkpointId: string,
   ): Promise<WorkspaceRevision>;
+  readFile(req: FileReadRequest): Promise<Uint8Array>;
+  writeFile(req: FileWriteRequest): Promise<void>;
   exposedPort(guestPort: 8787): Promise<ExposedPort>;
   stop(operationId: string): Promise<SandboxInfo>;
   start(operationId: string): Promise<SandboxInfo>;

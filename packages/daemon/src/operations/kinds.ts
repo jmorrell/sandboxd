@@ -9,6 +9,7 @@ export const OPERATION_KINDS = [
   "put-workspace",
   "checkpoint-workspace",
   "restore-checkpoint",
+  "write-file",
   "stop",
   "start",
   "destroy",

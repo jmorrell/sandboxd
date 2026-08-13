@@ -16,6 +16,8 @@ import type {
   UpdateSandboxMetadataRequest,
   WorkspaceRevision,
   WorkspaceCheckpoint,
+  FileReadRequest,
+  FileWriteRequest,
 } from "@sandboxd/protocol";
 import {
   CommandIdSchema,
@@ -30,6 +32,8 @@ import {
   SandboxIdSchema,
   ListSandboxesRequestSchema,
   UpdateSandboxMetadataRequestSchema,
+  FileReadRequestSchema,
+  FileWriteRequestSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -481,6 +485,20 @@ export class SessionRpcTarget extends RpcTarget {
       asOperationId(operationId),
       validate<string>(CheckpointIdSchema, checkpointId, "checkpoint-id-invalid"),
     ));
+  }
+
+  readFile(request: JsonValue): Promise<Uint8Array> {
+    return guard(this.#connection.calls, sessionCall("readFile", this.#target, this.#connection.telemetry), () => {
+      const req = validate<FileReadRequest>(FileReadRequestSchema, request, "file-read-request-invalid");
+      return this.#target.readFile(req);
+    });
+  }
+
+  writeFile(request: JsonValue): Promise<void> {
+    return guard(this.#connection.calls, sessionCall("writeFile", this.#target, this.#connection.telemetry), () => {
+      const req = validate<FileWriteRequest>(FileWriteRequestSchema, request, "file-write-request-invalid");
+      return this.#target.writeFile(req);
+    });
   }
 }
 

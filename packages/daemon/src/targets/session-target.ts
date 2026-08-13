@@ -10,8 +10,18 @@ import type {
   WorkspaceRevision,
   WorkspaceCheckpoint,
   UpdateSandboxMetadataRequest,
+  FileReadRequest,
+  FileWriteRequest,
 } from "@sandboxd/protocol";
-import { CheckpointIdSchema, OperationIdSchema, createSandboxdError } from "@sandboxd/protocol";
+import {
+  CheckpointIdSchema,
+  FileReadRequestSchema,
+  FileWriteRequestSchema,
+  MAX_FILE_BYTES,
+  OperationIdSchema,
+  createSandboxdError,
+} from "@sandboxd/protocol";
+import { posix } from "node:path";
 
 import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
@@ -21,6 +31,8 @@ import { currentGeneration, requirePermission } from "../refs/permissions.js";
 import type { SandboxService } from "../sandboxes/service.js";
 import { CommandTarget } from "./command-target.js";
 import type { WorkspaceService } from "../workspaces/service.js";
+import { FileTooLargeError } from "../backend/types.js";
+import { requireSandboxRow } from "../sandboxes/rows.js";
 
 /**
  * The permission required by each session method, kept together so the closed
@@ -35,6 +47,8 @@ export const SESSION_PERMISSIONS = Object.freeze({
   getWorkspace: "workspace.read",
   checkpointWorkspace: "workspace.read",
   restoreWorkspaceCheckpoint: "workspace.write",
+  readFile: "workspace.read",
+  writeFile: "workspace.write",
   exposedPort: "inspect",
   stop: "lifecycle",
   start: "lifecycle",
@@ -267,6 +281,84 @@ export class SessionTarget {
       sessionId: this.#state.sessionId,
       fencingGeneration: this.#state.refGeneration,
     }, validOperationId(operationId), parsed.data);
+  }
+
+  async readFile(request: FileReadRequest): Promise<Uint8Array> {
+    this.#require(SESSION_PERMISSIONS.readFile);
+    const parsed = FileReadRequestSchema.safeParse(request);
+    if (!parsed.success) {
+      throw failure(createSandboxdError("invalid-argument"), {
+        internalReason: "file-read-request-invalid",
+      });
+    }
+    const maxBytes = parsed.data.maxBytes ?? MAX_FILE_BYTES;
+    const row = requireSandboxRow(this.#ctx.journal.db, this.#state.sessionId);
+    const handle = this.#ctx.service.backend.machineHandle(row.machine_name);
+    await this.#assertInsideWorkspace(handle, parsed.data.path);
+    try {
+      const data = await this.#requireWorkspaces().readFile({
+        ownerId: this.#state.ownerId,
+        sessionId: this.#state.sessionId,
+        fencingGeneration: this.#state.refGeneration,
+      }, parsed.data.path, maxBytes);
+      // Backends are required to enforce the bound before returning. Keep the
+      // check here as a defence against an adapter that races or regresses.
+      if (data.byteLength > maxBytes) {
+        throw failure(createSandboxdError("limit-exceeded", { details: { limit: maxBytes } }), {
+          internalReason: "file-read-limit",
+        });
+      }
+      return data;
+    } catch (error) {
+      if (error instanceof FileTooLargeError) {
+        throw failure(createSandboxdError("limit-exceeded", { details: { limit: maxBytes } }), {
+          internalReason: "file-read-limit",
+        });
+      }
+      throw error;
+    }
+  }
+
+  async writeFile(request: FileWriteRequest): Promise<void> {
+    this.#require(SESSION_PERMISSIONS.writeFile);
+    const parsed = FileWriteRequestSchema.safeParse(request);
+    if (!parsed.success) {
+      throw failure(createSandboxdError("invalid-argument"), {
+        internalReason: "file-write-request-invalid",
+      });
+    }
+    const row = requireSandboxRow(this.#ctx.journal.db, this.#state.sessionId);
+    const handle = this.#ctx.service.backend.machineHandle(row.machine_name);
+    const directory = posix.dirname(parsed.data.path);
+    await this.#assertInsideWorkspace(handle, directory);
+    await this.#requireWorkspaces().writeFile({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+    }, parsed.data);
+  }
+
+  /**
+   * Resolve a guest path before touching it. This closes the symlink escape
+   * that lexical `/workspace` validation alone cannot see. Backends resolve
+   * the path without interpreting it as shell input.
+   */
+  async #assertInsideWorkspace(
+    handle: import("../backend/types.js").MachineHandle,
+    path: string,
+  ): Promise<void> {
+    let resolved: string;
+    try {
+      resolved = await handle.realpath(path);
+    } catch {
+      throw failure(createSandboxdError("not-found"), { internalReason: "file-path-missing" });
+    }
+    if (!resolved.startsWith("/workspace/") && resolved !== "/workspace") {
+      throw failure(createSandboxdError("invalid-argument"), { internalReason: "file-path-escapes-workspace" });
+    }
+    if (resolved.split("/").includes(".sandboxd")) {
+      throw failure(createSandboxdError("invalid-argument"), { internalReason: "file-path-reserved" });
+    }
   }
 
   #requireCommands(): CommandService {

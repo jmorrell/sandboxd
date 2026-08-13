@@ -37,6 +37,8 @@ import type {
   WorkspaceRevision,
   WorkspaceCheckpoint,
   SandboxdError,
+  FileReadRequest,
+  FileWriteRequest,
 } from "@sandboxd/protocol";
 import {
   BackendCapabilitiesSchema,
@@ -79,6 +81,8 @@ export interface ClientSession {
   getWorkspace(): Promise<ArchiveStream>;
   checkpointWorkspace(operationId: string): Promise<WorkspaceCheckpoint>;
   restoreWorkspaceCheckpoint(operationId: string, checkpointId: string): Promise<WorkspaceRevision>;
+  readFile(request: FileReadRequest): Promise<Uint8Array>;
+  writeFile(request: FileWriteRequest): Promise<void>;
   exposedPort(guestPort: 8787): Promise<ExposedPort>;
 }
 
@@ -256,6 +260,8 @@ function wrapSession(remote: RemoteSession): ClientSession {
     checkpointWorkspace: async (operationId) => remote.checkpointWorkspace(operationId),
     restoreWorkspaceCheckpoint: async (operationId, checkpointId) =>
       remote.restoreWorkspaceCheckpoint(operationId, checkpointId),
+    readFile: async (request) => remote.readFile(request),
+    writeFile: async (request) => remote.writeFile(request),
     exposedPort: async (guestPort) => remote.exposedPort(guestPort),
   };
 }

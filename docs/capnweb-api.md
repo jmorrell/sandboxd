@@ -204,6 +204,23 @@ skips it. The result contains either its checkpoint id or a closed skip reason:
 `discarded`, `no-space`, `too-large`, `corrupt`, `timeout`, or
 `commands-unsettled`.
 
+Portable guest-file access is available on a session with the corresponding
+workspace permission:
+
+```ts
+readFile({ path, maxBytes? }): Promise<Uint8Array>
+writeFile({ operationId, path, data }): Promise<void>
+```
+
+Paths must be absolute and below `/workspace`; `..`, NUL/control characters,
+symlink escapes, and every path containing the daemon-reserved `.sandboxd`
+component are rejected. A file payload is capped at 512 KiB, below the 1 MiB
+RPC message limit. Reads check the guest file size before requesting its bytes.
+Writes use the normal durable operation envelope (the idempotency parameters
+include path, size, and a SHA-256 digest, never file contents) and install via
+temporary-file-plus-rename. File contents and paths are not recorded in
+telemetry.
+
 ### `Command`
 
 ```ts

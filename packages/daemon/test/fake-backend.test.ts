@@ -88,6 +88,13 @@ describe("machine lifecycle", () => {
     );
   });
 
+  it("checks a read bound before loading the file", async () => {
+    const backend = new FakeBackend({ host: newHost() });
+    const handle = await backend.createMachine(spec("sbx-bounded"));
+    await handle.writeFile("/workspace/large", new Uint8Array(32));
+    await expect(handle.readFile("/workspace/large", 16)).rejects.toThrow("exceeds the requested bound");
+  });
+
   it("machineHandle does not start the machine", async () => {
     const backend = new FakeBackend({ host: newHost() });
     const handle = await backend.createMachine(spec("sbx-a"));

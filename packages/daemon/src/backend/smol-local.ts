@@ -13,6 +13,7 @@ import type {
   PortRecord,
   SandboxBackend,
 } from "./types.js";
+import { FileTooLargeError } from "./types.js";
 
 const LOCAL = Object.freeze({ target: "local" as const });
 export const SMOLMACHINES_VERSION = "1.7.7";
@@ -141,7 +142,19 @@ export class SmolLocalBackend implements SandboxBackend {
     }
   }
 
-  async readFile(machineName: string, path: string): Promise<Uint8Array> {
+  async readFile(machineName: string, path: string, maxBytes?: number): Promise<Uint8Array> {
+    if (maxBytes !== undefined) {
+      // The SDK's binary read has no range/size argument. Ask the guest for
+      // the size first, so an oversized file is rejected before readFile
+      // allocates and transfers its contents. The path remains a separate
+      // argv element and is never interpreted by a shell.
+      const size = await this.exec(machineName, ["/usr/bin/wc", "-c", "--", path], {
+        timeoutSeconds: 10,
+      });
+      if (size.exitCode !== 0) throw new Error("guest file stat failed");
+      const match = new TextDecoder().decode(size.stdout).trim().match(/^([0-9]+)(?:\s|$)/u);
+      if (match === null || Number(match[1]) > maxBytes) throw new FileTooLargeError();
+    }
     return new Uint8Array(await (await this.#machine(machineName)).readFile(path));
   }
 
@@ -152,6 +165,14 @@ export class SmolLocalBackend implements SandboxBackend {
     mode?: number,
   ): Promise<void> {
     await (await this.#machine(machineName)).writeFile(path, data, mode);
+  }
+
+  async realpath(machineName: string, path: string): Promise<string> {
+    const result = await this.exec(machineName, ["/usr/bin/realpath", "-e", "--", path], {
+      timeoutSeconds: 10,
+    });
+    if (result.exitCode !== 0) throw new Error("guest path resolution failed");
+    return new TextDecoder().decode(result.stdout).trim();
   }
 
   async execStream(
@@ -271,12 +292,16 @@ class SmolMachineHandle implements MachineHandle {
     return this.backend.deleteMachine(this.machineName);
   }
 
-  readFile(path: string): Promise<Uint8Array> {
-    return this.backend.readFile(this.machineName, path);
+  readFile(path: string, maxBytes?: number): Promise<Uint8Array> {
+    return this.backend.readFile(this.machineName, path, maxBytes);
   }
 
   writeFile(path: string, data: Uint8Array, mode?: number): Promise<void> {
     return this.backend.writeFile(this.machineName, path, data, mode);
+  }
+
+  realpath(path: string): Promise<string> {
+    return this.backend.realpath(this.machineName, path);
   }
 
   exec(argv: readonly string[], options?: ExecOptions): Promise<ExecResult> {

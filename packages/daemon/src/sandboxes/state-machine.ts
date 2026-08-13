@@ -20,6 +20,7 @@ export const ADMISSIBLE_STATES: Readonly<Record<OperationKind, readonly SandboxS
     "put-workspace": ["ready"],
     "checkpoint-workspace": ["ready"],
     "restore-checkpoint": ["ready"],
+    "write-file": ["ready"],
     stop: ["ready"],
     start: ["stopped"],
     destroy: ["ready", "stopped", "failed", "expired", "destroyed"],
