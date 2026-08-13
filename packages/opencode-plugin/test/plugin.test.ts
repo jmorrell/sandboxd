@@ -6,7 +6,7 @@ import {
   SANDBOXD_CAPABILITIES_TOOL,
   createSandboxdPlugin,
   type SandboxdPluginDependencies,
-} from "../src/index.js";
+} from "../src/plugin.js";
 
 const CAPABILITIES = {
   protocolVersion: 1,
