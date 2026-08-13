@@ -1,18 +1,6 @@
 /**
- * The backend-neutral contract suite — lifecycle subset. SPEC.md §16 [TL-12].
- *
- * "Contract suite runs on `FakeBackend` everywhere and on `SmolLocalBackend`
- * on debian-mbp (`SANDBOXD_IT=1`)." Every test below is parameterized over
- * `CONTRACT_BACKENDS`, so adding the smol fixture is the only change needed
- * when implementation-order step 5 lands.
- *
- * The [TL-12] assertions exercised here are the ones this build can honestly
- * make: "stop/start preserves files but not processes when
- * `memorySuspend: false`", and that lifecycle operations observably reach the
- * backend — verified through the §5 inspection hooks (machines / disks /
- * ports), which §16 step 14 requires "rather than 'RPC targets released'".
- * Capability-claim, output-replay, preview and egress assertions arrive with
- * the steps that implement them.
+ * Backend-neutral lifecycle behavior. Each case is parameterized over the
+ * available backend fixtures and verifies observable machine, disk, and port state.
  */
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -65,13 +53,13 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
     const disks = await h.backend.listDisks();
     expect(disks.map((disk) => disk.machineName)).toContain(machineName);
 
-    // §11: exactly one predeclared loopback port, allocated by the daemon.
+    // The daemon allocates exactly one loopback port for the declaration.
     const ports = await h.backend.listPorts();
     expect(ports.filter((port) => port.machineName === machineName)).toHaveLength(1);
     expect(ports[0]?.guest).toBe(8787);
   });
 
-  it("stop preserves the disk and loses the running guest [TL-12]", async () => {
+  it("stop preserves the disk and loses the running guest", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const machineName = machineNameOf(created.sessionId);
@@ -85,7 +73,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
 
     expect(stopped.state).toBe("stopped");
     expect(await h.backend.probeMachine(machineName)).toBe("stopped");
-    // "preserves files but not processes when `memorySuspend: false`".
+    // Stopping loses the guest process while preserving its disk.
     expect((await h.backend.listDisks()).map((disk) => disk.machineName)).toContain(machineName);
   });
 
@@ -130,7 +118,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
     expect((await h.backend.listDisks()).map((d) => d.machineName)).not.toContain(machineName);
     expect((await h.backend.listPorts()).map((p) => p.machineName)).not.toContain(machineName);
 
-    // §8.5: "Destroy is idempotent, including on missing machines."
+    // Destroy remains idempotent after the backing machine is gone.
     await expect(
       h.service.destroy({
         ownerId: OWNER,
@@ -142,7 +130,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
     ).resolves.toBeDefined();
   });
 
-  it("a destroyed sandbox stops counting against the §12 quota", async () => {
+  it("a destroyed sandbox stops counting against the quota", async () => {
     harness();
     const first = await h.service.create(OWNER, createRequest("op-1"));
     await h.service.create(OWNER, createRequest("op-2"));
@@ -158,7 +146,7 @@ describe.each(CASES)("lifecycle contract [%s]", (_name, fixture: BackendFixture)
     });
   });
 
-  it("reports a backend id and version for capability discovery (§6.4)", () => {
+  it("reports a backend id and version for capability discovery", () => {
     harness();
     expect(["fake", "smol-local"]).toContain(h.backend.id);
     expect(h.backend.version.length).toBeGreaterThan(0);

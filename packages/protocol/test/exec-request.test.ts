@@ -46,7 +46,7 @@ describe("utf8ByteLength (byte bounds are bytes, not characters)", () => {
   });
 });
 
-describe("ExecRequest: argv (§9.1)", () => {
+describe("ExecRequest: argv", () => {
   it.each([
     ["a single argument", ["ls"]],
     ["an empty-string argument", ["ls", ""]],
@@ -90,7 +90,7 @@ describe("ExecRequest: argv (§9.1)", () => {
   });
 });
 
-describe("ExecRequest: env (§9.1 [R1-10])", () => {
+describe("ExecRequest: env", () => {
   const env = (value: TestValue) => withField(BASE, { env: value });
 
   it.each([
@@ -153,7 +153,7 @@ describe("ExecRequest: env (§9.1 [R1-10])", () => {
   });
 });
 
-describe("ExecRequest: cwd (§9.1)", () => {
+describe("ExecRequest: cwd", () => {
   const cwd = (value: TestValue) => withField(BASE, { cwd: value });
 
   it.each([
@@ -211,7 +211,7 @@ describe("ExecRequest: cwd (§9.1)", () => {
   });
 });
 
-describe("ExecRequest: timeoutSeconds (§9.1) and shape", () => {
+describe("ExecRequest: timeoutSeconds bounds and shape", () => {
   it.each([
     ["1 second", 1],
     ["the 1800 s maximum", TIMEOUT_SECONDS_MAX],
@@ -234,7 +234,7 @@ describe("ExecRequest: timeoutSeconds (§9.1) and shape", () => {
     expectRejects(ExecRequestSchema, withField(BASE, { timeoutSeconds }));
   });
 
-  it("requires operationId (§8.2: every mutation carries one)", () => {
+  it("requires an operationId for every mutation", () => {
     expectRejects(ExecRequestSchema, without(BASE, "operationId"));
   });
 

@@ -26,8 +26,8 @@ const BASE_PUT = {
   gzip: true,
 } as const;
 
-describe("PutWorkspaceRequest (§10.2)", () => {
-  it("bounds match the spec", () => {
+describe("PutWorkspaceRequest", () => {
+  it("exports the enforced transfer bounds", () => {
     expect(MAX_COMPRESSED_TRANSFER_BYTES).toBe(512 * 1024 * 1024);
     expect(MAX_EXPANDED_TRANSFER_BYTES).toBe(2 * 1024 * 1024 * 1024);
   });
@@ -50,7 +50,7 @@ describe("PutWorkspaceRequest (§10.2)", () => {
   });
 
   it.each([
-    ["missing operationId (§8.2)", without(BASE_PUT, "operationId")],
+    ["missing operationId", without(BASE_PUT, "operationId")],
     ["missing archiveSha256", without(BASE_PUT, "archiveSha256")],
     ["missing gzip", without(BASE_PUT, "gzip")],
     ["missing compressedSizeBytes", without(BASE_PUT, "compressedSizeBytes")],
@@ -74,7 +74,7 @@ describe("PutWorkspaceRequest (§10.2)", () => {
   });
 });
 
-describe("WorkspaceRevision (§10.1)", () => {
+describe("WorkspaceRevision", () => {
   it.each([
     ["the first activated generation", { generation: 1, activatedAt: 1_700_000_000_000 }],
     ["a later generation with a size", { generation: 9, sizeBytes: 4096, activatedAt: 0 }],
@@ -106,7 +106,7 @@ const BASE_CHECKPOINT = {
   retainedUntil: 1_700_604_800_000,
 } as const;
 
-describe("WorkspaceCheckpoint (§10.3, §8.1)", () => {
+describe("WorkspaceCheckpoint", () => {
   it.each([
     ["a committed checkpoint", BASE_CHECKPOINT],
     ["a staging checkpoint", withField(BASE_CHECKPOINT, { state: "staging" })],
@@ -124,12 +124,12 @@ describe("WorkspaceCheckpoint (§10.3, §8.1)", () => {
     ["an unknown state", withField(BASE_CHECKPOINT, { state: "pending" })],
     ["negative sizeBytes", withField(BASE_CHECKPOINT, { sizeBytes: -1 })],
     ["fractional sizeBytes", withField(BASE_CHECKPOINT, { sizeBytes: 1.5 })],
-    ["a missing retainedUntil (§13)", without(BASE_CHECKPOINT, "retainedUntil")],
+    ["a missing retainedUntil", without(BASE_CHECKPOINT, "retainedUntil")],
     ["a missing contentDigest", without(BASE_CHECKPOINT, "contentDigest")],
-    ["a host path (§6.1)", withField(BASE_CHECKPOINT, { path: "/home/jmorrell/state/checkpoints" })],
+    ["a host path", withField(BASE_CHECKPOINT, { path: "/home/jmorrell/state/checkpoints" })],
     ["an internal operationId", withField(BASE_CHECKPOINT, { operationId: VALID_OPERATION_ID })],
     [
-      "a claim of process preservation (§10.3)",
+      "a claim of process preservation",
       withField(BASE_CHECKPOINT, { includesProcesses: true }),
     ],
   ])("rejects %s", (_label, value) => {

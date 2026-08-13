@@ -1,5 +1,5 @@
 /**
- * Durable sequenced output. SPEC.md §9.5 [R2-6, R2-7], §9.6, §8.1.
+ * Durable sequenced output, retention caps, replay, and subscribers.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -73,7 +73,7 @@ async function collect(events: AsyncIterable<CommandEvent>): Promise<CommandEven
 // Sequencing and batching
 // --------------------------------------------------------------------------
 
-describe("sequencing (§9.5, §3 F5)", () => {
+describe("sequencing", () => {
   it("allocates contiguous sequences from 1 across batches", () => {
     const writer = spool({ flushBytes: 1 });
     writer.append(COMMAND, "stdout", bytes("a"));
@@ -98,7 +98,7 @@ describe("sequencing (§9.5, §3 F5)", () => {
     ).toBe(5);
   });
 
-  it("flushes on the 50 ms timer as well as the byte threshold (§9.5)", () => {
+  it("flushes on the 50 ms timer as well as the byte threshold", () => {
     const writer = spool();
     writer.append(COMMAND, "stdout", bytes("buffered"));
     // Nothing committed yet: neither bound has been crossed.
@@ -131,7 +131,7 @@ describe("sequencing (§9.5, §3 F5)", () => {
     ).toBe(5);
   });
 
-  it("commits the terminal row after everything buffered (§9.3)", () => {
+  it("commits the terminal row after everything buffered", () => {
     const writer = spool();
     writer.append(COMMAND, "stdout", bytes("tail"));
     writer.commitTerminal({
@@ -145,10 +145,10 @@ describe("sequencing (§9.5, §3 F5)", () => {
 });
 
 // --------------------------------------------------------------------------
-// Caps (§9.5, §9.6)
+// Retention caps
 // --------------------------------------------------------------------------
 
-describe("spool caps (§9.5, §9.6)", () => {
+describe("spool caps", () => {
   it("prunes oldest stdout past the per-command cap and advances the cursor", () => {
     const writer = spool({ flushBytes: 1, commandCapBytes: 40 });
     for (let index = 0; index < 10; index += 1) {
@@ -167,7 +167,7 @@ describe("spool caps (§9.5, §9.6)", () => {
     expect(rows()[0]?.sequence).toBe(command.earliest_retained_sequence);
   });
 
-  it("never prunes the terminal event row (§9.5)", () => {
+  it("never prunes the terminal event row", () => {
     const writer = spool({ flushBytes: 1, commandCapBytes: 20 });
     writer.append(COMMAND, "stdout", bytes("x".repeat(10)));
     writer.commitTerminal({
@@ -182,7 +182,7 @@ describe("spool caps (§9.5, §9.6)", () => {
     expect(rows().some((row) => row.kind === "exit")).toBe(true);
   });
 
-  it("evicts oldest terminal commands first at the per-sandbox cap (§9.6)", () => {
+  it("evicts oldest terminal commands first at the per-sandbox cap", () => {
     insertCommand(OTHER, "succeeded");
     h.journal.run(`UPDATE commands SET ended_at = 1 WHERE command_id = ?`, OTHER);
     const writer = spool({ flushBytes: 1, sessionCapBytes: 60 });
@@ -197,10 +197,10 @@ describe("spool caps (§9.5, §9.6)", () => {
 });
 
 // --------------------------------------------------------------------------
-// Subscribers (§9.5)
+// Subscribers
 // --------------------------------------------------------------------------
 
-describe("subscribers (§9.5)", () => {
+describe("subscribers", () => {
   it("replays retained history then streams live events with no gap or duplicate", async () => {
     const writer = spool({ flushBytes: 1 });
     writer.append(COMMAND, "stdout", bytes("one"));
@@ -227,7 +227,7 @@ describe("subscribers (§9.5)", () => {
     ).toEqual(["one", "two", "three"]);
   });
 
-  it("resumes from a retained cursor (§16 step 8)", async () => {
+  it("resumes from a retained cursor", async () => {
     const writer = spool({ flushBytes: 1 });
     for (const text of ["a", "b", "c"]) writer.append(COMMAND, "stdout", bytes(text));
     writer.commitTerminal({
@@ -241,7 +241,7 @@ describe("subscribers (§9.5)", () => {
     expect(events.map((event) => event.sequence)).toEqual([3, 4]);
   });
 
-  it("fails a pruned cursor with cursor-pruned and the earliest retained (§9.5 [R2-6])", () => {
+  it("fails a pruned cursor with cursor-pruned and the earliest retained", () => {
     const writer = spool({ flushBytes: 1, commandCapBytes: 20 });
     for (let index = 0; index < 10; index += 1) {
       writer.append(COMMAND, "stdout", bytes("0123456789"));
@@ -266,7 +266,7 @@ describe("subscribers (§9.5)", () => {
     expect(() => writer.subscribe(COMMAND, earliest - 1)).not.toThrow();
   });
 
-  it("pages long replays (§8.1: <= 256 rows per read)", async () => {
+  it("pages long replays at no more than 256 rows per read", async () => {
     const writer = spool({ flushBytes: 1 });
     const total = REPLAY_PAGE_ROWS * 2 + 5;
     for (let index = 0; index < total; index += 1) {
@@ -317,7 +317,7 @@ describe("subscribers (§9.5)", () => {
     expect(SUBSCRIBER_QUEUE_BYTES).toBe(1024 * 1024);
   });
 
-  it("caps subscribers per sandbox (§9.6)", () => {
+  it("caps subscribers per sandbox", () => {
     const writer = spool();
     const subscriptions = [];
     for (let index = 0; index < MAX_SUBSCRIBERS_PER_SESSION; index += 1) {

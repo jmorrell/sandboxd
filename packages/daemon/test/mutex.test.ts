@@ -1,4 +1,4 @@
-/** SPEC.md §8.3: the per-session async mutex, FIFO. */
+/** The FIFO asynchronous mutex that serializes each session. */
 
 import { describe, expect, it } from "vitest";
 

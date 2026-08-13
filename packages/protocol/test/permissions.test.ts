@@ -8,11 +8,11 @@ import {
 } from "../src/index.js";
 import { expectAccepts, expectRejects } from "./helpers.js";
 
-describe("PermissionPolicy (§6 key rules, §8.6 policy_json)", () => {
+describe("PermissionPolicy", () => {
   it.each([
-    ["the full set (milestone-one session refs)", [...PERMISSIONS]],
-    ["a command ref's subset (§6 key rules)", ["command.read", "command.cancel"]],
-    ["the §8.7 read-only attenuation", [...READ_ONLY_PERMISSIONS]],
+    ["the full session-ref permission set", [...PERMISSIONS]],
+    ["a command ref's subset", ["command.read", "command.cancel"]],
+    ["the read-only attenuation", [...READ_ONLY_PERMISSIONS]],
     ["a single permission", ["inspect"]],
   ])("accepts %s", (_label, value) => {
     expectAccepts(PermissionPolicySchema, value);
@@ -47,12 +47,12 @@ describe("permission subsets", () => {
     );
   });
 
-  it("§8.7: cancel is a write, so it is never in the read-only subset", () => {
+  it("classifies cancel as a write outside the read-only subset", () => {
     expect(READ_ONLY_PERMISSIONS).not.toContain("command.cancel");
     expect(WRITE_PERMISSIONS).toContain("command.cancel");
   });
 
-  it("§8.7: an attenuated ref can never regain exec, workspace-write or lifecycle", () => {
+  it("does not let an attenuated ref regain write permissions", () => {
     for (const permission of ["exec", "workspace.write", "lifecycle"]) {
       expect(READ_ONLY_PERMISSIONS).not.toContain(permission);
     }

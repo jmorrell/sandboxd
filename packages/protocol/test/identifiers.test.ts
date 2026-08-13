@@ -69,7 +69,7 @@ describe.each(ID_SCHEMAS)("$name", ({ prefix, schema, valid }) => {
   });
 });
 
-describe("OperationId (§7: caller-supplied, <= 128 chars)", () => {
+describe("OperationId", () => {
   it.each([
     ["single character", "a"],
     ["typical uuid-ish", "01H8ZY2S-7QK4-create"],
@@ -93,7 +93,7 @@ describe("OperationId (§7: caller-supplied, <= 128 chars)", () => {
   });
 });
 
-describe("DisplayName (§7: adjective-noun-suffix4)", () => {
+describe("DisplayName", () => {
   it.each([
     ["canonical", VALID_DISPLAY_NAME],
     ["all-letter suffix", "quiet-badger-abcd"],
@@ -120,7 +120,7 @@ describe("DisplayName (§7: adjective-noun-suffix4)", () => {
   });
 });
 
-describe("SturdyRef (§8.6: sr_<base64url(32 bytes)>)", () => {
+describe("SturdyRef", () => {
   it("body length constant is 43", () => {
     expect(STURDY_REF_BODY_LENGTH).toBe(43);
   });

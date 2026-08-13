@@ -1,6 +1,4 @@
-/**
- * Sturdy references. SPEC.md §8.6, §6 key rules, §6.1 [R1-1, R1-12], §13.
- */
+/** Sturdy-reference persistence, restoration, attenuation, revocation, and secrecy. */
 
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,7 +64,7 @@ function wireOf(work: () => unknown): unknown {
 
 // --------------------------------------------------------------------------
 
-describe("mint (§8.6)", () => {
+describe("mint", () => {
   it("returns an `sr_` secret the protocol accepts and stores only its hash", () => {
     const minted = mintSession();
 
@@ -134,7 +132,7 @@ describe("mint (§8.6)", () => {
 
 // --------------------------------------------------------------------------
 
-describe("resolve (§8.6 hash → owner → revocation → expiry)", () => {
+describe("resolve validation order: hash, owner, revocation, then expiry", () => {
   it("round-trips every stored field", () => {
     const minted = mintSession({ fencingGeneration: 3, expiresAt: NOW + 5_000 });
     const resolved = resolve(minted.ref);
@@ -152,18 +150,17 @@ describe("resolve (§8.6 hash → owner → revocation → expiry)", () => {
     });
   });
 
-  it("is NOT a failure for a stale fencing generation (§8.6, §8.7)", () => {
+  it("is NOT a failure for a stale fencing generation", () => {
     const minted = mintSession({ fencingGeneration: 1 });
     h.journal.run(`UPDATE sandboxes SET fencing_generation = 9 WHERE session_id = ?`, SESSION);
 
-    // "A ref from an older fencing generation restores *successfully*".
+    // A ref from an older fencing generation still restores successfully.
     const resolved = resolve(minted.ref);
     expect(resolved.fencingGeneration).toBe(1);
     expect(resolved.policy).toEqual([...PERMISSIONS].sort());
   });
 
-  // §6 key rules: "Every restore failure — unknown, malformed, wrong owner,
-  // expired, revoked — returns the single error `invalid-reference`."
+  // Every restore failure is intentionally indistinguishable as `invalid-reference`.
   it("returns a byte-identical invalid-reference for every failure mode", () => {
     const live = mintSession();
 
@@ -225,7 +222,7 @@ describe("resolve (§8.6 hash → owner → revocation → expiry)", () => {
 
 // --------------------------------------------------------------------------
 
-describe("revocation (§8.5, §8.6 [rev-1], §13)", () => {
+describe("revocation", () => {
   it("revokes every ref of a session and is idempotent", () => {
     const a = mintSession();
     const b = mintSession({ kind: "command", commandId: COMMAND, policy: ["command.read"] });
@@ -275,7 +272,7 @@ describe("revocation (§8.5, §8.6 [rev-1], §13)", () => {
 
 // --------------------------------------------------------------------------
 
-describe("logging (§6.1, §8.6)", () => {
+describe("logging", () => {
   it("exposes only a 6-char hash prefix", () => {
     const minted = mintSession();
     const prefix = refLogPrefix(minted.ref);

@@ -1,7 +1,4 @@
-/**
- * The three-phase operation envelope. SPEC.md §8.2 (idempotency, replayed
- * capabilities), §8.3 (mutex, admit/effect/resolve), §8.7 (fencing at admit).
- */
+/** The three-phase operation envelope: admission, side effects, resolution, and replay. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -41,10 +38,10 @@ afterEach(() => {
 });
 
 // --------------------------------------------------------------------------
-// Happy path and phase ordering (§8.3)
+// Happy path and phase ordering
 // --------------------------------------------------------------------------
 
-describe("three-phase ordering (§8.3)", () => {
+describe("three-phase ordering", () => {
   it("commits admit before the effect runs, and resolves after", async () => {
     const phases: string[] = [];
     const reader = h.reader();
@@ -147,10 +144,10 @@ describe("three-phase ordering (§8.3)", () => {
 });
 
 // --------------------------------------------------------------------------
-// Idempotency and replay (§8.2)
+// Idempotency and replay
 // --------------------------------------------------------------------------
 
-describe("idempotent replay (§8.2)", () => {
+describe("idempotent replay", () => {
   const record = { n: 7, s: "x", nested: { b: [1, 2, 3] } };
 
   it("returns the recorded result byte-identically and never re-runs the effect", async () => {
@@ -248,8 +245,8 @@ describe("idempotent replay (§8.2)", () => {
   });
 
   it("re-materializes a capability descriptor in a new transaction on replay", async () => {
-    // §8.2 [R2-12]: capability-producing replay mints a *fresh equivalent*
-    // ref, so the descriptor must not carry the ref itself.
+    // Capability-producing replay mints a fresh equivalent ref, so the
+    // durable descriptor must not carry the ref itself.
     let minted = 0;
     const mintRef = (): string => {
       minted += 1;
@@ -313,10 +310,10 @@ describe("idempotent replay (§8.2)", () => {
 });
 
 // --------------------------------------------------------------------------
-// Fencing (§8.7)
+// Fencing
 // --------------------------------------------------------------------------
 
-describe("fencing at admit (§8.3, §8.7)", () => {
+describe("fencing at admit", () => {
   it("fails a stale generation before any effect runs", async () => {
     h.journal.run(`UPDATE sandboxes SET fencing_generation = 2 WHERE session_id = ?`, SESSION);
     const effect = vi.fn(() => ({ ok: true }) as const);
@@ -404,10 +401,10 @@ describe("fencing at admit (§8.3, §8.7)", () => {
 });
 
 // --------------------------------------------------------------------------
-// Serialization (§8.3)
+// Serialization
 // --------------------------------------------------------------------------
 
-describe("session serialization (§8.3)", () => {
+describe("session serialization", () => {
   it("serializes concurrent operations on one session in FIFO order", async () => {
     const interleaving: string[] = [];
     const gates = [deferred(), deferred(), deferred()];
@@ -541,7 +538,7 @@ describe("session serialization (§8.3)", () => {
 // Failure, sanitization, outcome-unknown
 // --------------------------------------------------------------------------
 
-describe("effect failure (§6.1, §8.2)", () => {
+describe("effect failure", () => {
   it("records `failed` with a sanitized code and never the raw message", async () => {
     const secret = "/Users/someone/private/path-and-token-hunter2";
     await expect(
@@ -712,10 +709,10 @@ describe("effect failure (§6.1, §8.2)", () => {
 });
 
 // --------------------------------------------------------------------------
-// Fault injection (§5, acceptance steps 9 and 16)
+// Fault injection
 // --------------------------------------------------------------------------
 
-describe("fault injection (§5)", () => {
+describe("fault injection", () => {
   it("crashing between admit and resolve leaves the operation `running`", async () => {
     h.faults.armCrash(crashLabel(OPERATION_CRASH_POINTS.afterAdmit, "checkpoint-workspace"));
     const effect = vi.fn(() => ({ ok: true }) as const);
@@ -810,8 +807,7 @@ describe("fault injection (§5)", () => {
   });
 
   it("drops the response after commit; the replay returns the recorded result", async () => {
-    // Acceptance step 9 (§16): "lost response ... replay returns a *fresh
-    // equivalent* sturdy ref/handle".
+    // A response lost after commit is recovered by replaying the durable result.
     h.faults.armDropResponse(operationKey(OWNER, "op-dropped"));
     const effect = vi.fn(() => ({ commandId: "cmd_aaaaaaaaaaaaaaaaaaaaaaaaaa" }));
     const spec = {
@@ -859,10 +855,10 @@ describe("fault injection (§5)", () => {
 });
 
 // --------------------------------------------------------------------------
-// The env-value invariant (§8.1 [rev-8])
+// Environment-value secrecy
 // --------------------------------------------------------------------------
 
-describe("env values never reach the journal (§8.1 [rev-8])", () => {
+describe("env values never reach the journal", () => {
   it("hashes env values but stores none of them anywhere in the database", async () => {
     const secret = "hunter2-super-secret-env-value";
     await h.runner.run({
@@ -928,7 +924,7 @@ describe("env values never reach the journal (§8.1 [rev-8])", () => {
 // Clock integration
 // --------------------------------------------------------------------------
 
-describe("clock integration (§5)", () => {
+describe("clock integration", () => {
   it("timestamps admit and resolve from the injected clock", async () => {
     const startedAt = h.clock.now();
     await h.runner.run({

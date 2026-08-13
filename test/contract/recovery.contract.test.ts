@@ -1,17 +1,8 @@
 /**
- * The backend-neutral contract suite — recovery subset. SPEC.md §8.4's six
- * ordered passes, driven by the §5 `FaultInjector` and `Clock` seams.
- *
- * Every crash scenario follows the same honest shape: arm a labeled crash
- * point inside the §8.3 envelope, let the operation die there, then *restart*
- * — close the journal, re-open it at the same state root, re-attach the
- * backend to its durable state (§3 F1: guests die with the daemon, disks do
- * not) — and reconcile.
- *
- * A few scenarios reconcile against the *live* backend instead of restarting.
- * That is deliberate: §8.4 pass 3 branches on a machine that probes `running`,
- * which on the local backend can only happen when the daemon did not actually
- * die (F1), and those branches must still be covered.
+ * Backend-neutral recovery behavior, driven by injected crash points and a
+ * deterministic clock. Restart scenarios preserve journal and disk state but
+ * lose running guests; live reconciliation covers branches that require a
+ * machine to remain running.
  */
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -45,7 +36,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     return h;
   }
 
-  /** Model the daemon restart of §3 F1 and hand back the fresh harness. */
+  /** Restart the daemon and return the fresh harness. */
   function restart(): LifecycleHarness {
     h = h.restart();
     return h;
@@ -87,10 +78,10 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   }
 
   // ----------------------------------------------------------------------
-  // Pass 3 — creating
+  // Creating-state recovery
   // ----------------------------------------------------------------------
 
-  it("pass 3 `creating` with no machine → failed, port released, nothing leaked", async () => {
+  it("recovers `creating` with no machine as failed and releases its port", async () => {
     harness();
     h.faults.armCrash(crashLabel(OPERATION_CRASH_POINTS.afterAdmit, "create"));
     await crashDuring(
@@ -113,12 +104,12 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
         sessionId,
       )?.port,
     ).toBeNull();
-    // "Never leak a machine."
+    // Failed creation leaves no machine or disk behind.
     expect(await h.backend.listMachines()).toEqual([]);
     expect(await h.backend.listDisks()).toEqual([]);
   });
 
-  it("pass 3 `creating` with a machine present → ready, then reconnected", async () => {
+  it("recovers `creating` with a machine present as ready and reconnects it", async () => {
     harness();
     h.faults.armCrash(crashLabel(OPERATION_CRASH_POINTS.afterEffect, "create"));
     await crashDuring(h.service.create(OWNER, createRequest("op-create")));
@@ -135,16 +126,16 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     expect(report.transitional.created).toBe(1);
     expect(sandboxState(sessionId)).toBe("ready");
     expect(operationState("op-create")).toBe("succeeded");
-    // Pass 5 reconnected it.
+    // Reconnection restored the persisted machine.
     expect(report.reconnect.reconnected).toBe(1);
     expect(await h.backend.probeMachine(machineName)).toBe("running");
   });
 
   // ----------------------------------------------------------------------
-  // Pass 3 — starting / stopping
+  // Starting- and stopping-state recovery
   // ----------------------------------------------------------------------
 
-  it("pass 3 `starting` that never started → remains stopped", async () => {
+  it("recovers `starting` that never started as stopped", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     await h.service.stop({
@@ -173,7 +164,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     expect(operationState("op-start")).toBe("failed");
   });
 
-  it("pass 3 `starting` whose machine is running → ready", async () => {
+  it("recovers `starting` with a running machine as ready", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     await h.service.stop({
@@ -183,7 +174,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       fencingGeneration: 1,
     });
 
-    // Crash after the effect: connect already restarted the guest (F1), so the
+    // Crash after the effect: connect already restarted the guest, so the
     // machine really is running. Reconcile against the live backend.
     h.faults.armCrash(crashLabel(OPERATION_CRASH_POINTS.afterEffect, "start"));
     await crashDuring(
@@ -201,7 +192,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     expect(operationState("op-start")).toBe("succeeded");
   });
 
-  it("pass 3 `stopping` whose machine is still running → retry stop", async () => {
+  it("retries stop when recovering `stopping` with a running machine", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const machineName = machineNameOf(created.sessionId);
@@ -226,7 +217,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     expect(await h.backend.probeMachine(machineName)).toBe("stopped");
   });
 
-  it("pass 3 `stopping` whose machine already stopped → stopped", async () => {
+  it("recovers `stopping` with an already-stopped machine as stopped", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
 
@@ -248,7 +239,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   });
 
   // ----------------------------------------------------------------------
-  // Pass 3 — importing / checkpointing
+  // Importing- and checkpointing-state recovery
   // ----------------------------------------------------------------------
 
   const transferStates: ReadonlyArray<[state: string, kind: string, operationId: string]> = [
@@ -257,13 +248,12 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   ];
 
   it.each(transferStates)(
-    "pass 3 `%s` → operation outcome-unknown and the base state",
+    "recovers `%s` with outcome-unknown and the base state",
     async (state, kind, operationId) => {
       harness();
       const created = await h.service.create(OWNER, createRequest("op-create"));
 
-      // No workspace/checkpoint operations exist before step 6, so the
-      // transitional state and its held operation are fabricated directly.
+      // Fabricate a transitional state and held operation to isolate recovery behavior.
       h.journal.withTx((db) => {
         db.prepare(`UPDATE sandboxes SET state = ? WHERE session_id = ?`).run(
           state,
@@ -277,7 +267,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       });
 
       // Reconcile against the live backend: the machine is running, so the
-      // base state is `ready` (§8.4: "returns to its base state").
+      // base state is `ready`.
       const report = await h.reconcile();
 
       expect(report.transitional.transfersUnknown).toBe(1);
@@ -286,7 +276,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     },
   );
 
-  it("pass 3 `importing` after a real restart falls back to stopped", async () => {
+  it("recovers `importing` after restart as stopped", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     h.journal.withTx((db) => {
@@ -302,16 +292,16 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
 
     restart();
     await h.reconcile();
-    // F1/F2: nothing survives the restart, so the base state is `stopped`.
+    // No guest process survives the restart, so the base state is `stopped`.
     expect(sandboxState(created.sessionId)).toBe("stopped");
     expect(operationState("op-import")).toBe("outcome-unknown");
   });
 
   // ----------------------------------------------------------------------
-  // Pass 3 — destroying
+  // Destroying-state recovery
   // ----------------------------------------------------------------------
 
-  it("pass 3 `destroying` re-runs the destroy (idempotent)", async () => {
+  it("recovers `destroying` by rerunning the idempotent destroy", async () => {
     harness();
     const created = await h.service.create(
       OWNER,
@@ -342,10 +332,10 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   });
 
   // ----------------------------------------------------------------------
-  // Pass 4 — expiry before reconnect
+  // Expiry before reconnect
   // ----------------------------------------------------------------------
 
-  it("pass 4 destroys an overdue sandbox without reconnecting it [R2-9]", async () => {
+  it("destroys an overdue sandbox without reconnecting it", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const machineName = machineNameOf(created.sessionId);
@@ -357,13 +347,13 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     const report = await h.reconcile();
 
     expect(report.expired).toBe(1);
-    // Never reconnected: the row left `ready` before pass 5 ran.
+    // The row left `ready` before reconnection ran.
     expect(report.reconnect.reconnected).toBe(0);
     expect(sandboxState(created.sessionId)).toBe("destroyed");
     expect(await h.backend.listMachines()).toEqual([]);
   });
 
-  it("pass 4 leaves a sandbox inside its TTL alone", async () => {
+  it("leaves a sandbox inside its TTL alone", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     restart();
@@ -373,10 +363,10 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   });
 
   // ----------------------------------------------------------------------
-  // Pass 5 — reconnect
+  // Reconnect
   // ----------------------------------------------------------------------
 
-  it("pass 5 marks a sandbox failed when its machine cannot be reconnected", async () => {
+  it("marks a sandbox failed when its machine cannot be reconnected", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const machineName = machineNameOf(created.sessionId);
@@ -397,7 +387,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     ).toBe("backend-failure");
   });
 
-  it("pass 5 leaves stopped rows stopped", async () => {
+  it("leaves stopped rows stopped during reconnect", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     await h.service.stop({
@@ -416,7 +406,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   });
 
   // ----------------------------------------------------------------------
-  // Pass 2 — command terminalization
+  // Command terminalization
   // ----------------------------------------------------------------------
 
   interface CommandFixture {
@@ -471,8 +461,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       state: "cancel_requested",
       cancelCause: "stop",
       startedAt: 5,
-      // §9.4: "commands whose streams end without exit events become
-      // `interrupted` (`guest-stop`)".
+      // A stream that ends without an exit event is interrupted by the guest stop.
       expectedState: "interrupted",
       expectedReason: "guest-stop",
       expectedOperation: "succeeded",
@@ -489,7 +478,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   ];
 
   it.each(commandFixtures.map((f) => [f.label, f] as const))(
-    "pass 2 terminalizes a %s",
+    "terminalizes a %s command",
     async (_label, fixtureCase: CommandFixture) => {
       harness();
       const created = await h.service.create(OWNER, createRequest("op-create"));
@@ -534,8 +523,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
       // The terminal event consumed the sequence the command was holding.
       expect(command?.next_sequence).toBe(8);
 
-      // §8.4 pass 2 / §9.3 [R2-8]: the terminal error event row lands in the
-      // same transaction, at `next_sequence`.
+      // The terminal error event lands in the same transaction at `next_sequence`.
       const event = h.journal.queryOne<{ kind: string; data: Uint8Array }>(
         `SELECT kind, data FROM command_output WHERE command_id = ? AND sequence = 7`,
         commandId,
@@ -550,10 +538,10 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   );
 
   // ----------------------------------------------------------------------
-  // Pass 1 — checkpoint integrity
+  // Checkpoint integrity
   // ----------------------------------------------------------------------
 
-  it("pass 1 adopts a staging checkpoint whose file digest-verifies", async () => {
+  it("adopts a staging checkpoint whose file digest verifies", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const { createHash } = await import("node:crypto");
@@ -589,7 +577,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     ).toBe("committed");
   });
 
-  it("pass 1 abandons a staging checkpoint with a mismatched file and deletes its .tmp", async () => {
+  it("abandons a staging checkpoint with a mismatched file and deletes its .tmp", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
@@ -625,10 +613,10 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
   });
 
   // ----------------------------------------------------------------------
-  // Pass 6 — GC
+  // Garbage collection
   // ----------------------------------------------------------------------
 
-  it("pass 6 deletes machines still present for failed rows, journaled mark → finalize", async () => {
+  it("deletes machines still present for failed rows with journaled mark and finalize", async () => {
     harness();
     const created = await h.service.create(
       OWNER,
@@ -655,7 +643,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     expect(kinds).toContain("machine-delete-finalized");
   });
 
-  it("pass 6 revokes expired sturdy refs (§8.6)", async () => {
+  it("revokes expired sturdy refs", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const now = h.clock.now();
@@ -687,7 +675,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     ).toBeNull();
   });
 
-  it("pass 6 prunes a destroyed sandbox past retention and archives its operations (§13)", async () => {
+  it("prunes a destroyed sandbox past retention and archives its operations", async () => {
     harness({ retentionDays: 7, ledgerRetentionDays: 90 });
     const created = await h.service.create(OWNER, createRequest("op-create"));
     await h.service.destroy({
@@ -708,7 +696,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
 
     expect(report.gc.sandboxesPruned).toBe(1);
     expect(sandboxState(created.sessionId)).toBeUndefined();
-    // §8.2 [rev-6]: the compact ledger row outlives the artifacts.
+    // The compact ledger row outlives the retained artifacts.
     expect(report.gc.operationsArchived).toBeGreaterThanOrEqual(1);
     expect(
       h.journal.queryOne<{ terminal_outcome: string }>(
@@ -717,7 +705,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     ).toBe("succeeded");
   });
 
-  it("pass 6 deletes checkpoints past their retained_until, mark → unlink → finalize", async () => {
+  it("deletes expired checkpoints with journaled mark, unlink, and finalize", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
@@ -779,7 +767,7 @@ describe.each(CASES)("recovery contract [%s]", (_name, fixture: BackendFixture) 
     expect(sandboxState(created.sessionId)).toBe("destroyed");
   });
 
-  it("journals the recovery run itself (§13.1)", async () => {
+  it("journals the recovery run itself", async () => {
     harness();
     restart();
     await h.reconcile();

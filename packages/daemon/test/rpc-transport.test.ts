@@ -1,5 +1,5 @@
 /**
- * The transport itself. SPEC.md §6.2 [R1-7, R1-8], §8.1 [R1-11].
+ * RPC transport listeners, origin policy, and connection and message limits.
  */
 
 import { existsSync, statSync } from "node:fs";
@@ -37,10 +37,10 @@ function rawConnect(url: string, headers: Record<string, string> = {}): Promise<
 }
 
 // --------------------------------------------------------------------------
-// Unix socket (the §6.2 default)
+// Unix socket (the default transport)
 // --------------------------------------------------------------------------
 
-describe("unix socket listener (§6.2, §8.1)", () => {
+describe("unix socket listener", () => {
   it("listens on <stateRoot>/rpc.sock inside a 0700 directory", async () => {
     h = await createRpcHarness();
     expect(h.daemon.rpc?.address).toBe(h.socketPath);
@@ -48,7 +48,7 @@ describe("unix socket listener (§6.2, §8.1)", () => {
     expect(statSync(h.socketPath).isSocket()).toBe(true);
     if (process.platform !== "win32") {
       expect(statSync(h.stateRoot).mode & 0o777).toBe(0o700);
-      // §8.1 [R1-11]: files in the state root are 0600.
+      // Files in the state root are owner-readable and owner-writable only.
       expect(statSync(h.socketPath).mode & 0o777).toBe(0o600);
     }
   });
@@ -82,10 +82,10 @@ describe("unix socket listener (§6.2, §8.1)", () => {
 });
 
 // --------------------------------------------------------------------------
-// TCP mode (§6.2, optional)
+// TCP mode (optional)
 // --------------------------------------------------------------------------
 
-describe("tcp mode (§6.2)", () => {
+describe("tcp mode", () => {
   it("binds loopback only and refuses anything else at startup", () => {
     expect(() => assertLoopbackHost("127.0.0.1")).not.toThrow();
     for (const host of ["0.0.0.0", "::", "192.168.1.10", "example.com", ""]) {
@@ -134,16 +134,16 @@ describe("tcp mode (§6.2)", () => {
     expect(await status({ origin: "https://evil.example" })).toBe(403);
   });
 
-  it("documents the spec's fixed port", () => {
+  it("uses the fixed TCP port", () => {
     expect(TCP_PORT).toBe(7411);
   });
 });
 
 // --------------------------------------------------------------------------
-// Limits (§6.2 [R1-7])
+// Connection and message limits
 // --------------------------------------------------------------------------
 
-describe("connection and message limits (§6.2)", () => {
+describe("connection and message limits", () => {
   it("accepts 16 connections and refuses the 17th", async () => {
     h = await createRpcHarness();
     const url = unixSocketUrl(h.socketPath);

@@ -1,6 +1,4 @@
-/**
- * The `sbx` test CLI and the `sandboxd-admin` dev tool. SPEC.md §5, §8.7, §12.
- */
+/** The `sbx` client CLI and daemon-local `sandboxd-admin` tool. */
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -25,7 +23,7 @@ function cli(harness: RpcHarness, args: readonly string[]) {
   return runCli(["--socket", harness.socketPath, ...args], env(harness));
 }
 
-describe("sbx (§5)", () => {
+describe("sbx", () => {
   it("prints usage with no command", async () => {
     const result = await runCli([]);
     expect(result.ok).toBe(true);
@@ -116,20 +114,20 @@ describe("sbx (§5)", () => {
     expect(result.output).toMatchObject({ error: expect.stringContaining("unknown command") });
   });
 
-  // §8.7: fence advance is an operator action on daemon state, not a
+  // Fence advance is an operator action on daemon state, not a
   // capability — exposing it over RPC would be ambient authority to revoke
   // all authority.
   it("refuses `fence` and points at the daemon-side tool", async () => {
     const result = await runCli(["fence", "sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa"]);
     expect(result.ok).toBe(false);
     expect(result.output).toMatchObject({
-      error: expect.stringContaining("§8.7"),
+      error: expect.stringContaining("not an RPC operation"),
       hint: expect.stringContaining("sandboxd-admin fence-advance"),
     });
   });
 });
 
-describe("sandboxd-admin (§8.7)", () => {
+describe("sandboxd-admin", () => {
   it("prints usage with no command", async () => {
     const result = await runAdmin([]);
     expect(result.ok).toBe(true);
@@ -156,11 +154,11 @@ describe("sandboxd-admin (§8.7)", () => {
     expect(advanced.ok).toBe(true);
     expect(advanced.output).toEqual({ sessionId: info.sessionId, fencingGeneration: 2 });
 
-    // §8.7: the bump de-authorizes writes on the already-issued ref.
+    // The bump de-authorizes writes on the already-issued ref.
     const stopped = await cli(h, ["stop", sessionRef]);
     expect(stopped.ok).toBe(false);
     expect(stopped.output).toMatchObject({ code: "fenced" });
-    // Reads still work (§8.6 attenuation, not revocation).
+    // Reads still work because fencing attenuates rather than revokes.
     expect((await cli(h, ["inspect", sessionRef])).ok).toBe(true);
   });
 

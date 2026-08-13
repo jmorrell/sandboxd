@@ -1,7 +1,4 @@
-/**
- * SPEC.md §8.2 [rev-6] / §13: idempotency outlives artifact retention, and
- * only after ledger expiry may an operation id be reused.
- */
+/** Idempotency outlives artifact retention; only ledger expiry permits operation ID reuse. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -81,7 +78,7 @@ describe("pruneOperations", () => {
       terminal_outcome: "succeeded",
       created_at: epoch,
     });
-    // Compact: no result, no fencing generation (§8.1's ledger columns).
+    // Compact rows omit result data and fencing generation.
     expect(Object.keys(row ?? {}).sort()).toEqual([
       "created_at",
       "kind",
@@ -163,7 +160,7 @@ describe("pruneOperations", () => {
     expect(result.compacted).toBe(false);
   });
 
-  it("compacts once the §8.1 64 MiB prune budget is exceeded", async () => {
+  it("compacts once the 64 MiB prune budget is exceeded", async () => {
     await h.runner.run(specFor("op-compact"));
     h.clock.advance((DEFAULT_RETENTION_DAYS + 1) * DAY_MS);
     // Simulate a large concurrent prune (spools, checkpoints) reporting in.
@@ -174,7 +171,7 @@ describe("pruneOperations", () => {
   });
 });
 
-describe("replay after artifact expiry (§8.2 [rev-6])", () => {
+describe("replay after artifact expiry", () => {
   async function pruneAfterSuccess(operationId: string): Promise<void> {
     await h.runner.run(specFor(operationId));
     h.clock.advance((DEFAULT_RETENTION_DAYS + 1) * DAY_MS);
@@ -216,7 +213,7 @@ describe("replay after artifact expiry (§8.2 [rev-6])", () => {
       OWNER,
       `op-${outcome}`,
       SESSION,
-      // Must match the spec's params hash for the replay to be accepted.
+      // Replay is accepted only when the parameter hash matches the ledger entry.
       hashParams({ a: 1 }),
       outcome,
       h.clock.now(),

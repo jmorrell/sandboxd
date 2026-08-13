@@ -1,7 +1,4 @@
-/**
- * Permission enforcement, §8.7 attenuation, and fence advancement.
- * SPEC.md §6 key rules, §8.7 [R1-3].
- */
+/** Permission enforcement, attenuation, and fence advancement. */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -51,10 +48,10 @@ function codeOf(run: () => unknown): string {
 
 // --------------------------------------------------------------------------
 
-describe("policy helpers (§6 closed permission set)", () => {
+describe("policy helpers", () => {
   it("splits the closed set into read and write halves", () => {
     expect([...READ_ONLY_PERMISSIONS, ...WRITE_PERMISSIONS].sort()).toEqual([...ALL].sort());
-    // §8.7: "`cancel` is a write."
+    // Cancellation mutates command state and therefore requires write authority.
     expect(isWritePermission("command.cancel")).toBe(true);
     expect(isWritePermission("command.read")).toBe(false);
   });
@@ -66,7 +63,7 @@ describe("policy helpers (§6 closed permission set)", () => {
     expect(intersectPolicy([], ALL)).toEqual([]);
   });
 
-  it("never lets a derived target exceed its parent (§6 [R1-2])", () => {
+  it("never lets a derived target exceed its parent", () => {
     expect(derivePolicy(["command.read"], ["command.read", "command.cancel"])).toEqual([
       "command.read",
     ]);
@@ -77,7 +74,7 @@ describe("policy helpers (§6 closed permission set)", () => {
   });
 });
 
-describe("attenuation (§8.7)", () => {
+describe("attenuation", () => {
   it("recognizes a stale generation", () => {
     expect(isStaleGeneration(1, 2)).toBe(true);
     expect(isStaleGeneration(2, 2)).toBe(false);
@@ -89,8 +86,7 @@ describe("attenuation (§8.7)", () => {
   });
 
   it("intersects a stale ref with the read subset", () => {
-    // §8.7: "attenuated to its read subset (`inspect`, `command.read`,
-    // `events`, `workspace.read`)".
+    // Stale refs retain only the permissions classified as read-only.
     expect(attenuate(ALL, 1, 2).sort()).toEqual([...READ_ONLY_PERMISSIONS].sort());
     expect(attenuate(["exec", "lifecycle"], 1, 2)).toEqual([]);
     expect(attenuate(["inspect", "exec"], 1, 2)).toEqual(["inspect"]);
@@ -213,7 +209,7 @@ describe("requirePermission", () => {
 
 // --------------------------------------------------------------------------
 
-describe("advanceFence (§8.7 [R1-3])", () => {
+describe("advanceFence", () => {
   it("increments the generation and journals it", async () => {
     expect(await advanceFence(h, SESSION)).toBe(2);
     expect(currentGeneration(h.journal, SESSION)).toBe(2);
@@ -227,7 +223,7 @@ describe("advanceFence (§8.7 [R1-3])", () => {
     expect(JSON.parse(events[0]!.detail_json)).toEqual({ from: 1, to: 2 });
   });
 
-  it("writes no revoked_at [rev-1]", async () => {
+  it("writes no revoked_at", async () => {
     h.journal.run(
       `INSERT INTO sturdy_refs (ref_hash, kind, session_id, command_id, owner_id, policy_json,
                                 fencing_generation, created_at, expires_at, revoked_at)
@@ -243,7 +239,7 @@ describe("advanceFence (§8.7 [R1-3])", () => {
     ).toBeNull();
   });
 
-  it("takes the session mutex, so it queues behind in-flight work (§8.3)", async () => {
+  it("takes the session mutex, so it queues behind in-flight work", async () => {
     const gate = deferred();
     const order: string[] = [];
     const holder = h.mutex.withSessionLock(SESSION, async () => {

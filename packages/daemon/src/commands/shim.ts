@@ -1,13 +1,13 @@
 /**
  * Fixed launch shim for guest commands.
  *
- * "The command journals as `accepted`, then launches under a shim held by
- * `execStream` [A0 F3]. The shim (fixed daemon-owned text; user argv passed
+ * The command journals as `accepted`, then launches under a shim held by
+ * `execStream`. The shim (fixed daemon-owned text; user argv passed
  * only as positional parameters) runs with a minimal daemon-owned
  * environment, creates a new process group (`setsid`), writes
  * `<pgid> <bootId>` to `/run/sbx/<commandId>.pid`, prints a handshake line
  * `SBX-LAUNCHED <commandId>` to stdout, applies the user environment, and
- * `exec`s the user argv."
+ * `exec`s the user argv.
  *
  * The text below is **fixed**. Nothing a caller supplies is ever interpolated
  * into it — argv, env, paths and ids all arrive as positional parameters, so

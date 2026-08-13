@@ -21,7 +21,7 @@ const BASE_INFO = {
   createdAt: 1_700_000_000_000,
 } as const;
 
-describe("CommandInfo (§6.3, §9.3, §9.5)", () => {
+describe("CommandInfo", () => {
   it.each([
     ["the minimal running form", BASE_INFO],
     [
@@ -38,7 +38,7 @@ describe("CommandInfo (§6.3, §9.3, §9.5)", () => {
       withField(BASE_INFO, { state: "cancel_requested", cancelCause: "user" }),
     ],
     [
-      "a daemon-restart interruption (§8.4 pass 2)",
+      "a daemon-restart interruption",
       withField(BASE_INFO, { state: "interrupted", reasonCode: "daemon-restart" }),
     ],
     [
@@ -69,14 +69,14 @@ describe("CommandInfo (§6.3, §9.3, §9.5)", () => {
     ["missing commandId", without(BASE_INFO, "commandId")],
     ["missing state", without(BASE_INFO, "state")],
     ["the argv the caller supplied (not client-visible)", withField(BASE_INFO, { argv: ["ls"] })],
-    ["env values (never leave the daemon, §6.1)", withField(BASE_INFO, { env: { A: "1" } })],
+    ["env values that must never leave the daemon", withField(BASE_INFO, { env: { A: "1" } })],
     ["an internal operationId", withField(BASE_INFO, { operationId: "op-1" })],
   ])("rejects %s", (_label, value) => {
     expectRejects(CommandInfoSchema, value);
   });
 });
 
-describe("CommandEvent (§6 key rules: strict discriminated union)", () => {
+describe("CommandEvent strict discriminated union", () => {
   it.each([
     ["stdout", { sequence: 1, kind: "stdout", data: new Uint8Array([1, 2, 3]) }],
     ["stderr", { sequence: 2, kind: "stderr", data: new Uint8Array() }],
@@ -89,7 +89,7 @@ describe("CommandEvent (§6 key rules: strict discriminated union)", () => {
   });
 
   it.each([
-    ["sequence 0 (§6: sequence starts at 1)", { sequence: 0, kind: "exit", exitCode: 0 }],
+    ["sequence 0 because sequences start at 1", { sequence: 0, kind: "exit", exitCode: 0 }],
     ["a negative sequence", { sequence: -1, kind: "exit", exitCode: 0 }],
     ["a fractional sequence", { sequence: 1.5, kind: "exit", exitCode: 0 }],
     ["a missing sequence", { kind: "exit", exitCode: 0 }],
@@ -131,7 +131,7 @@ describe("CommandEvent (§6 key rules: strict discriminated union)", () => {
     expectRejects(CommandEventSchema, value);
   });
 
-  it("rejects a payload over the 1 MiB message bound (§6.2)", () => {
+  it("rejects a payload over the 1 MiB message bound", () => {
     expectRejects(CommandEventSchema, {
       sequence: 1,
       kind: "stdout",

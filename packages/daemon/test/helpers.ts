@@ -2,8 +2,8 @@
  * Shared fixtures for the durability-core tests.
  *
  * Every journal is created in a real temporary directory rather than
- * `:memory:` by default, because a large part of SPEC.md §8.1 (WAL mode, 0700
- * / 0600 modes, the `-wal` sidecar, statfs) is only observable on disk.
+ * `:memory:` by default because WAL mode, filesystem permissions, sidecars,
+ * and volume statistics are only observable with a file-backed journal.
  */
 
 import { mkdtempSync, rmSync } from "node:fs";
@@ -83,7 +83,7 @@ export interface SandboxRowInit {
 
 let sandboxCounter = 0;
 
-/** Insert a minimally valid `sandboxes` row (§8.1) for envelope tests. */
+/** Insert a minimally valid `sandboxes` row for envelope tests. */
 export function insertSandbox(journal: Journal, init: SandboxRowInit): void {
   sandboxCounter += 1;
   const suffix = `${sandboxCounter}`;

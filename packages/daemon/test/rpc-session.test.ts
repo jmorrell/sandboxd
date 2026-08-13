@@ -1,8 +1,4 @@
-/**
- * End-to-end RPC over a real Unix socket. SPEC.md §6 (interfaces and key
- * rules), §6.1 (sanitization), §6.4 (capabilities), §8.6/§8.7 (refs and
- * fencing across a disconnect), §12 (auth).
- */
+/** End-to-end capability RPC behavior over a real Unix socket. */
 
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
@@ -37,10 +33,10 @@ async function codeOf(work: Promise<unknown>): Promise<string> {
 }
 
 // --------------------------------------------------------------------------
-// §12 authentication
+// Authentication
 // --------------------------------------------------------------------------
 
-describe("authenticate (§12, §6.2)", () => {
+describe("authenticate", () => {
   it("accepts the dev grant and refuses everything else uniformly", async () => {
     h = await createRpcHarness();
     const connection = h.open();
@@ -55,7 +51,7 @@ describe("authenticate (§12, §6.2)", () => {
     expect(codes).toEqual(["invalid-reference", "invalid-reference"]);
   });
 
-  it("locks the connection out after 5 failures for 30 s (§6.2)", async () => {
+  it("locks the connection out after 5 failures for 30 s", async () => {
     h = await createRpcHarness();
     const connection = h.open();
     const wrongGrant = "b".repeat(43);
@@ -74,7 +70,7 @@ describe("authenticate (§12, §6.2)", () => {
     await expect(connection.authenticate(h.grant)).resolves.toBeDefined();
   });
 
-  it("rate-limits per connection, not globally (§6.2)", async () => {
+  it("rate-limits per connection, not globally", async () => {
     h = await createRpcHarness();
     const first = h.open();
     for (let attempt = 0; attempt < AUTH_FAILURE_LIMIT; attempt += 1) {
@@ -86,7 +82,7 @@ describe("authenticate (§12, §6.2)", () => {
     await expect(second.authenticate(h.grant)).resolves.toBeDefined();
   });
 
-  it("exposes no ambient method other than authenticate (§6)", async () => {
+  it("exposes no ambient method other than authenticate", async () => {
     h = await createRpcHarness();
     const connection = h.open();
     const bootstrap = connection.bootstrap as typeof connection.bootstrap & {
@@ -98,10 +94,10 @@ describe("authenticate (§12, §6.2)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §6.4 capabilities
+// Capabilities
 // --------------------------------------------------------------------------
 
-describe("capabilities (§6.4)", () => {
+describe("capabilities", () => {
   it("returns a schema-valid object the client accepts", async () => {
     h = await createRpcHarness();
     const { connection, control: ctl } = await control();
@@ -113,13 +109,13 @@ describe("capabilities (§6.4)", () => {
     expect(capabilities.backend.version.length).toBeGreaterThan(0);
   });
 
-  it("states unsupported features as false, never as absences (§6.4, §3.1)", async () => {
+  it("states unsupported features as false, never as absences", async () => {
     h = await createRpcHarness();
     const { connection, control: ctl } = await control();
     const capabilities = await connection.capabilities(ctl);
 
     // Truthful for the fake backend: a persistent disk that survives
-    // stop/start, and nothing else this build implements.
+    // stop/start, without claiming unsupported behavior.
     expect(capabilities.lifecycle).toEqual({
       persistentDisk: true,
       stopStart: true,
@@ -147,10 +143,10 @@ describe("capabilities (§6.4)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §6 lifecycle over the wire
+// Lifecycle over the wire
 // --------------------------------------------------------------------------
 
-describe("session lifecycle over the wire (§6)", () => {
+describe("session lifecycle over the wire", () => {
   it("creates, inspects, stops, starts and destroys", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
@@ -173,7 +169,7 @@ describe("session lifecycle over the wire (§6)", () => {
     expect(await h.daemon.backend.listMachines()).toEqual([]);
   });
 
-  it("replays an operation idempotently across the wire (§8.2)", async () => {
+  it("replays an operation idempotently across the wire", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
 
@@ -181,12 +177,12 @@ describe("session lifecycle over the wire (§6)", () => {
     const second = await ctl.create(createRequest("op-same"));
 
     expect(second.info.sessionId).toBe(first.info.sessionId);
-    // §8.2 [R2-12]: a fresh equivalent ref, not the same string.
+    // Replay returns a fresh equivalent ref, not the same string.
     expect(second.sessionRef).not.toBe(first.sessionRef);
     expect(await h.daemon.backend.listMachines()).toHaveLength(1);
   });
 
-  it("surfaces §12 admission failures as typed protocol errors", async () => {
+  it("surfaces admission failures as typed protocol errors", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     await ctl.create(createRequest("op-1"));
@@ -203,7 +199,7 @@ describe("session lifecycle over the wire (§6)", () => {
     expect(wire?.details).toMatchObject({ limit: 2 });
   });
 
-  it("rejects a malformed request with invalid-argument (§6)", async () => {
+  it("rejects a malformed request with invalid-argument", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     expect(
@@ -213,7 +209,7 @@ describe("session lifecycle over the wire (§6)", () => {
     ).toBe("invalid-argument");
   });
 
-  it("does not serve preview methods yet (§3.1, §6.4)", async () => {
+  it("does not serve preview methods yet", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
@@ -221,12 +217,11 @@ describe("session lifecycle over the wire (§6)", () => {
       preview(): Promise<unknown>;
     };
 
-    // §6.4 reports preview as unsupported, and the client does not fabricate
-    // an RPC method for it (§3.1 [TL-1]).
+    // The client does not fabricate an RPC method for unsupported functionality.
     for (const method of ["preview"]) {
       expect(() => session.preview(), method).toThrow(TypeError);
     }
-    // `startCommand` is served now (step 5a), so it validates its argument instead.
+    // Supported methods validate malformed arguments normally.
     expect(await codeOf(session.startCommand({ operationId: "op-bad", argv: ["\0"] }))).toBe(
       "invalid-argument",
     );
@@ -267,10 +262,10 @@ describe("session lifecycle over the wire (§6)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §16 step 8 shape: restore after disconnect
+// Restore after disconnect
 // --------------------------------------------------------------------------
 
-describe("restore after disconnect (§8.6, §16 step 8)", () => {
+describe("restore after disconnect", () => {
   it("restores a session on a brand-new connection with state intact", async () => {
     h = await createRpcHarness();
 
@@ -294,7 +289,7 @@ describe("restore after disconnect (§8.6, §16 step 8)", () => {
     expect((await restored.session.start("op-start")).state).toBe("ready");
   });
 
-  it("survives a daemon restart: reconnect, restore, state intact (§8.4)", async () => {
+  it("survives a daemon restart: reconnect, restore, state intact", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
@@ -302,7 +297,7 @@ describe("restore after disconnect (§8.6, §16 step 8)", () => {
 
     h = await h.restart();
 
-    // §8.4 ran before the listener accepted anything.
+    // Startup recovery ran before the listener accepted anything.
     expect(h.daemon.recovery).not.toBeNull();
     const connection = h.open();
     const restoredControl = await connection.authenticate(h.grant);
@@ -314,7 +309,7 @@ describe("restore after disconnect (§8.6, §16 step 8)", () => {
     expect(restored.info.state).toBe("ready");
   });
 
-  it("returns the uniform invalid-reference for every bad ref (§6 [R1-1])", async () => {
+  it("returns the uniform invalid-reference for every bad ref", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
@@ -340,16 +335,16 @@ describe("restore after disconnect (§8.6, §16 step 8)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §8.7 fencing over the wire
+// Fencing over the wire
 // --------------------------------------------------------------------------
 
-describe("fencing over the wire (§8.7)", () => {
+describe("fencing over the wire", () => {
   it("a restored stale ref reads but cannot write", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();
     const created = await ctl.create(createRequest("op-create"));
 
-    // The operator advances the fence out of band (§8.7: a dev CLI action).
+    // The operator advances the fence out of band through the daemon-local admin tool.
     const { advanceFence } = await import("../src/refs/permissions.js");
     const { SessionMutex } = await import("../src/sessions/mutex.js");
     await advanceFence(
@@ -363,7 +358,7 @@ describe("fencing over the wire (§8.7)", () => {
     expect(restored.kind).toBe("session");
     if (restored.kind !== "session") throw new Error("unreachable");
 
-    // §8.6: the ref restores; §8.7: writes are fenced at admit.
+    // The ref restores, while writes are fenced during admission.
     expect((await restored.session.inspect()).state).toBe("ready");
     expect(await codeOf(restored.session.stop("op-stop"))).toBe("fenced");
     expect(await codeOf(restored.session.destroy({ operationId: "op-destroy" }))).toBe("fenced");
@@ -375,10 +370,10 @@ describe("fencing over the wire (§8.7)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §6.1 sanitization
+// Error sanitization
 // --------------------------------------------------------------------------
 
-describe("error sanitization (§6.1)", () => {
+describe("error sanitization", () => {
   it("carries exactly the protocol error and nothing else", async () => {
     h = await createRpcHarness();
     const { control: ctl } = await control();

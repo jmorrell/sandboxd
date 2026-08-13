@@ -1,6 +1,5 @@
 /**
- * Per-connection in-flight call accounting. SPEC.md §6.2 [R1-7]:
- * "<= 32 in-flight calls per connection".
+ * Per-connection in-flight call accounting, bounded at 32 calls.
  */
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -26,7 +25,7 @@ afterEach(async () => {
 // --------------------------------------------------------------------------
 
 describe("CallLimiter", () => {
-  it("defaults to the §6.2 bound of 32", () => {
+  it("defaults to the bound of 32", () => {
     expect(MAX_IN_FLIGHT_CALLS).toBe(32);
     expect(new CallLimiter().limit).toBe(32);
   });
@@ -41,7 +40,7 @@ describe("CallLimiter", () => {
     expect(limiter.inFlight).toBe(3);
   });
 
-  it("refuses the excess with limit-exceeded carrying the bound (§6.1)", () => {
+  it("refuses the excess with limit-exceeded carrying the bound", () => {
     const limiter = new CallLimiter(1);
     limiter.enter();
     let thrown: unknown;
@@ -147,7 +146,7 @@ describe("guard integration", () => {
 // Over a real connection
 // --------------------------------------------------------------------------
 
-describe("in-flight limit over the wire (§6.2)", () => {
+describe("in-flight limit over the wire", () => {
   /** Park a call inside the daemon: `stop` hangs on the backend probe. */
   async function hangingCalls(harness: RpcHarness, count: number) {
     const connection = harness.open();
@@ -192,7 +191,7 @@ describe("in-flight limit over the wire (§6.2)", () => {
     expect(refused).toBe(overflow);
   });
 
-  it("reports the bound in details.limit (§6.1)", async () => {
+  it("reports the bound in details.limit", async () => {
     h = await createRpcHarness();
     const { created } = await hangingCalls(h, MAX_IN_FLIGHT_CALLS);
 
@@ -207,7 +206,7 @@ describe("in-flight limit over the wire (§6.2)", () => {
     expect(wire?.details).toMatchObject({ limit: MAX_IN_FLIGHT_CALLS });
   });
 
-  it("is per connection: a second connection is unaffected (§6.2)", async () => {
+  it("is per connection: a second connection is unaffected", async () => {
     h = await createRpcHarness();
     await hangingCalls(h, MAX_IN_FLIGHT_CALLS);
 

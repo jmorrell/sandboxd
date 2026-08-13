@@ -24,7 +24,7 @@ import {
   VALID_OPERATION_ID,
 } from "./helpers.js";
 
-describe("message templates (§6.1: 'message templates are fixed')", () => {
+describe("fixed message templates", () => {
   it.each(ERROR_CODES)("%s has a non-empty fixed template", (code) => {
     const template = ERROR_MESSAGE_TEMPLATES[code];
     expect(template).toEqual(expect.any(String));
@@ -59,7 +59,7 @@ describe("message templates (§6.1: 'message templates are fixed')", () => {
   });
 });
 
-describe("retryable defaults (§6.1, §8.2)", () => {
+describe("retryable defaults", () => {
   const EXPECTED = {
     "invalid-argument": false,
     "invalid-reference": false,
@@ -79,7 +79,7 @@ describe("retryable defaults (§6.1, §8.2)", () => {
     expect(ERROR_RETRYABLE_DEFAULTS[code]).toBe(EXPECTED[code]);
   });
 
-  it("outcome-unknown is never auto-retryable (§8.2)", () => {
+  it("outcome-unknown is never auto-retryable", () => {
     expect(ERROR_RETRYABLE_DEFAULTS["outcome-unknown"]).toBe(false);
   });
 });
@@ -100,7 +100,7 @@ describe("createSandboxdError", () => {
     );
   });
 
-  it("carries cursor-pruned details (§9.5)", () => {
+  it("carries cursor-pruned details", () => {
     expect(
       createSandboxdError("cursor-pruned", { details: { earliestRetainedSequence: 42 } }),
     ).toEqual({
@@ -127,7 +127,7 @@ describe("createSandboxdError", () => {
     expect(() => createSandboxdError("limit-exceeded")).toThrow();
   });
 
-  it("supports the §8.2 artifactsExpired replay marker", () => {
+  it("supports the artifactsExpired replay marker", () => {
     const error = createSandboxdError("outcome-unknown", {
       details: { artifactsExpired: true },
     });
@@ -223,7 +223,7 @@ describe("details schemas in isolation", () => {
 });
 
 // --------------------------------------------------------------------------
-// The wire encoding (SPEC.md §6.1)
+// Wire encoding
 // --------------------------------------------------------------------------
 
 describe("wire encoding", () => {
@@ -270,7 +270,7 @@ describe("wire encoding", () => {
 
   it("never lets an unvalidated payload through", () => {
     // A message that parses but carries an extra field is rejected: the schema
-    // is strict, so no unreviewed data can ride along (§6.1).
+    // is strict, so no unreviewed data can ride along.
     const smuggled = JSON.stringify({
       ...createSandboxdError("fenced"),
       hostPath: "/Users/someone/secret",

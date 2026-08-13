@@ -11,7 +11,7 @@ export const COMMAND_REASON_CODES = [
   "timeout",
   /** Explicit `cancel` settled. */
   "canceled",
-  /** Recovery pass 2 terminalized a command the daemon restart killed. */
+  /** Startup recovery terminalized a command the daemon restart killed. */
   "daemon-restart",
   /** The command died with a sandbox `stop`. */
   "guest-stop",

@@ -1,4 +1,4 @@
-/** Display-name generation. SPEC.md §7. */
+/** Display-name generation and uniqueness. */
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,7 @@ import {
 import { NOUNS } from "../src/naming/nouns.js";
 import { machineNameFor } from "../src/sandboxes/naming.js";
 
-describe("word lists (§7 curated, in-repo)", () => {
+describe("curated in-repo word lists", () => {
   const lists: ReadonlyArray<[label: string, words: readonly string[]]> = [
     ["adjectives", ADJECTIVES],
     ["nouns", NOUNS],
@@ -50,7 +50,7 @@ describe("RandomNameSource", () => {
     }
   });
 
-  it("derives a valid machine name (§7 `sbx-<displayName>`)", () => {
+  it("derives a valid `sbx-<displayName>` machine name", () => {
     const name = source.displayName();
     expect(machineNameFor(name)).toBe(`sbx-${name}`);
   });
@@ -74,7 +74,7 @@ describe("RandomNameSource", () => {
   });
 });
 
-describe("pickUniqueDisplayName (§7 unique in the journal)", () => {
+describe("pickUniqueDisplayName uniqueness in the journal", () => {
   it("returns the first free name", () => {
     const source = new RandomNameSource();
     const isTaken = vi.fn(() => false);

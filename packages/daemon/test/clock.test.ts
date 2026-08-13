@@ -1,4 +1,4 @@
-/** SPEC.md §5: the injectable `Clock` that drives expiry/retention/timeouts. */
+/** The injectable clock used by expiry, retention, and timeout tests. */
 
 import { describe, expect, it } from "vitest";
 

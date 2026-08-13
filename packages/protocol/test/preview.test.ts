@@ -17,7 +17,7 @@ const BASE = {
   protocols: ["http", "websocket"],
 } as const;
 
-describe("ExposedPort (§11)", () => {
+describe("ExposedPort", () => {
   it.each([
     ["the canonical form", BASE],
     ["http only", withField(BASE, { protocols: ["http"] })],
@@ -28,9 +28,9 @@ describe("ExposedPort (§11)", () => {
   });
 
   it.each([
-    ["a guest port other than 8787 (§11)", withField(BASE, { guestPort: 3000 })],
+    ["a guest port other than 8787", withField(BASE, { guestPort: 3000 })],
     ["a stringified guest port", withField(BASE, { guestPort: "8787" })],
-    ["a stronger access claim (§11)", withField(BASE, { access: "authenticated" })],
+    ["a stronger access claim", withField(BASE, { access: "authenticated" })],
     ["a public access claim", withField(BASE, { access: "explicitly-public" })],
     ["an authenticated boolean instead of the literal", withField(BASE, { access: true })],
     ["http", withField(BASE, { url: "http://sandbox.example.test/" })],

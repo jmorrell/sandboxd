@@ -1,7 +1,4 @@
-/**
- * `FakeBackend` semantics. SPEC.md §5 (the deterministic backend), §3 F1/F2
- * (guests die with the daemon, disks survive), §8.5 (idempotent delete).
- */
+/** FakeBackend machine, persistence, file, and process semantics. */
 
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,7 +40,7 @@ defineBackendConformance("FakeBackend", (machineName) => ({
 }));
 
 describe("FakeBackend identity", () => {
-  it("reports a backend id and version (§6.4)", () => {
+  it("reports a backend id and version", () => {
     const backend = new FakeBackend({ host: newHost() });
     expect(backend.id).toBe("fake");
     expect(backend.version).toMatch(/^fake-/u);
@@ -66,7 +63,7 @@ describe("machine lifecycle", () => {
     expect(disks[0]!.sizeGb).toBe(10);
   });
 
-  it("records predeclared loopback ports (§11, F8)", async () => {
+  it("records predeclared loopback ports", async () => {
     const backend = new FakeBackend({ host: newHost() });
     await backend.createMachine(spec("sbx-a", { ports: [{ guest: 8787, host: 42_000 }] }));
     expect(await backend.listPorts()).toEqual([
@@ -99,14 +96,14 @@ describe("machine lifecycle", () => {
     expect(await backend.probeMachine("sbx-a")).toBe("stopped");
   });
 
-  it("refuses a duplicate machine name (§7 uniqueness)", async () => {
+  it("refuses a duplicate machine name", async () => {
     const backend = new FakeBackend({ host: newHost() });
     await backend.createMachine(spec("sbx-a"));
     await expect(backend.createMachine(spec("sbx-a"))).rejects.toBeInstanceOf(FakeBackendError);
   });
 });
 
-describe("daemon-restart honesty (§3 F1/F2)", () => {
+describe("daemon restart persistence", () => {
   it("loses running state and keeps disks when re-attached", async () => {
     const host = newHost();
     const first = new FakeBackend({ host });
@@ -125,7 +122,7 @@ describe("daemon-restart honesty (§3 F1/F2)", () => {
     ]);
     expect((await second.listMachines()).every((machine) => machine.state === "stopped")).toBe(true);
 
-    // The disk is intact, so connect brings it back (F1).
+    // The disk is intact, so connect brings the machine back.
     expect(await second.connectMachine("sbx-a")).not.toBeNull();
     expect(await second.probeMachine("sbx-a")).toBe("running");
   });
@@ -161,7 +158,7 @@ describe("failure injection", () => {
     expect(await backend.connectMachine("sbx-a")).not.toBeNull();
   });
 
-  it("hangs forever, leaving the caller's Clock bound to resolve it (§8.5)", async () => {
+  it("hangs forever, leaving the caller's Clock bound to resolve it", async () => {
     const backend = new FakeBackend({ host: newHost() });
     await backend.createMachine(spec("sbx-a"));
     backend.setFailure("deleteMachine", "hang");

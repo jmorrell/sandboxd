@@ -1,7 +1,4 @@
-/**
- * Session and command targets, and `restore`. SPEC.md §6 key rules, §8.6,
- * §8.7.
- */
+/** Session and command capability targets, restoration, attenuation, and fencing. */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -58,7 +55,7 @@ function target(policy: readonly Permission[] = ALL, refGeneration = 1): Session
   return new SessionTarget(ctx(), { ownerId: OWNER, sessionId, policy, refGeneration });
 }
 
-/** Insert a command row (the runtime arrives at step 5). */
+/** Insert a command row for target-resolution tests. */
 function insertCommand(commandId: string, owningSession: string): void {
   h.journal.run(
     `INSERT INTO commands (command_id, session_id, operation_id, argv_json, cwd,
@@ -87,7 +84,7 @@ async function codeOf(work: Promise<unknown> | (() => unknown)): Promise<string>
 // create issues a usable ref
 // --------------------------------------------------------------------------
 
-describe("create issues a session ref (§8.2, §6)", () => {
+describe("create issues a session ref", () => {
   it("returns a ref that restores to a working session target", async () => {
     const restored = restore();
     expect(restored.kind).toBe("session");
@@ -96,11 +93,11 @@ describe("create issues a session ref (§8.2, §6)", () => {
     expect(SandboxInfoSchema.safeParse(restored.info).success).toBe(true);
     expect(restored.info.sessionId).toBe(sessionId);
     expect(await restored.session.inspect()).toEqual(restored.info);
-    // §6: "milestone one issues full-permission session refs".
+    // A newly created session ref carries every currently defined permission.
     expect([...restored.session.policy].sort()).toEqual([...ALL].sort());
   });
 
-  it("mints a fresh equivalent ref on replay, not the same one (§8.2 [R2-12])", async () => {
+  it("mints a fresh equivalent ref on replay, not the same one", async () => {
     const replay = await h.service.create(OWNER, createRequest("op-create"));
     expect(replay.sessionId).toBe(sessionId);
     expect(replay.sessionRef).not.toBe(sessionRef);
@@ -124,10 +121,9 @@ describe("create issues a session ref (§8.2, §6)", () => {
     expect(await codeOf(restored.session.stop("op-stop"))).toBe("ok");
   });
 
-  it("a replay after a fence advance must NOT resurrect write authority (§8.7)", async () => {
-    // §8.7: write authority of *all* older refs "ends atomically with the
-    // generation bump", and §7: an id is "never authority" — so replaying a
-    // caller-supplied operationId cannot act as a re-grant.
+  it("a replay after a fence advance must NOT resurrect write authority", async () => {
+    // Advancing the fence atomically removes write authority from older refs;
+    // replaying a caller-supplied operation ID must not act as a re-grant.
     await advanceFence(h, sessionId);
     const replay = await h.service.create(OWNER, createRequest("op-create"));
 
@@ -138,7 +134,7 @@ describe("create issues a session ref (§8.2, §6)", () => {
     if (restored.kind !== "session") throw new Error("unreachable");
     expect(restored.session.refGeneration).toBe(1);
 
-    // It restores, and reads work (§8.6: stale refs restore read-only)...
+    // It restores and retains read access...
     expect(await codeOf(restored.session.inspect())).toBe("ok");
     // ...but every write is fenced, exactly like the pre-bump ref.
     expect(await codeOf(restored.session.stop("op-stop"))).toBe("fenced");
@@ -161,16 +157,16 @@ describe("create issues a session ref (§8.2, §6)", () => {
     expect(descriptor["sessionId"]).toBe(sessionId);
     expect(descriptor["refGeneration"]).toBe(1);
     expect([...(descriptor["refPolicy"] as string[])].sort()).toEqual([...ALL].sort());
-    // §8.2 [R2-12]: the descriptor must not carry the secret.
+    // The durable descriptor records authority without carrying the secret.
     expect(JSON.stringify(descriptor)).not.toContain(sessionRef.slice(3));
   });
 });
 
 // --------------------------------------------------------------------------
-// restore (§8.6)
+// restore
 // --------------------------------------------------------------------------
 
-describe("restore (§8.6, §6 [R1-1])", () => {
+describe("restore", () => {
   it("rejects a wrong-owner ref with the same error as an unknown one", async () => {
     const wrongOwner = JSON.stringify(captureWire(() => restore(sessionRef, "someone-else")));
     const unknown = JSON.stringify(captureWire(() => restore(generateRefSecret())));
@@ -178,7 +174,7 @@ describe("restore (§8.6, §6 [R1-1])", () => {
     expect(wrongOwner).toContain("invalid-reference");
   });
 
-  it("fails after destroy revokes the session's refs (§8.6 [rev-1])", async () => {
+  it("fails after destroy revokes the session's refs", async () => {
     expect(restore().kind).toBe("session");
     await h.service.destroy({
       ownerId: OWNER,
@@ -190,7 +186,7 @@ describe("restore (§8.6, §6 [R1-1])", () => {
     expect(await codeOf(() => restore())).toBe("invalid-reference");
   });
 
-  it("still resolves while the sandbox is only `destroying` (§8.5 [R1-4])", async () => {
+  it("still resolves while the sandbox is only `destroying`", async () => {
     h.journal.run(`UPDATE sandboxes SET state = 'destroying' WHERE session_id = ?`, sessionId);
     // The destroying window is closed by admissibility, not by revocation.
     expect(restore().kind).toBe("session");
@@ -251,10 +247,10 @@ describe("restore (§8.6, §6 [R1-1])", () => {
 });
 
 // --------------------------------------------------------------------------
-// §6: checked at every public method
+// Permission checks at every public method
 // --------------------------------------------------------------------------
 
-describe("permission enforcement at every method (§6 [R1-2])", () => {
+describe("permission enforcement at every method", () => {
   const lifecycleMethods: ReadonlyArray<[label: string, run: (t: SessionTarget) => Promise<unknown>]> = [
     ["stop", (t) => t.stop("op-stop")],
     ["start", (t) => t.start("op-start")],
@@ -262,7 +258,7 @@ describe("permission enforcement at every method (§6 [R1-2])", () => {
   ];
 
   it.each(lifecycleMethods)("%s requires `lifecycle`", async (_label, run) => {
-    // Never granted → invalid-reference (the flagged decision).
+    // A permission never granted by the parent is reported as an invalid reference.
     expect(await codeOf(run(target(["inspect"])))).toBe("invalid-reference");
   });
 
@@ -292,7 +288,7 @@ describe("permission enforcement at every method (§6 [R1-2])", () => {
     );
   });
 
-  it("becomes unusable once the session row is pruned (§13)", async () => {
+  it("becomes unusable once the session row is pruned", async () => {
     const live = target();
     h.journal.run(`DELETE FROM sandboxes WHERE session_id = ?`, sessionId);
     expect(await codeOf(live.inspect())).toBe("invalid-reference");
@@ -301,10 +297,10 @@ describe("permission enforcement at every method (§6 [R1-2])", () => {
 });
 
 // --------------------------------------------------------------------------
-// §6: derived targets never exceed their parent
+// Derived targets never exceed their parent
 // --------------------------------------------------------------------------
 
-describe("derived command targets (§6 [R1-2])", () => {
+describe("derived command targets", () => {
   beforeEach(() => {
     insertCommand(COMMAND_ID, sessionId);
   });
@@ -323,7 +319,7 @@ describe("derived command targets (§6 [R1-2])", () => {
     expect(command.policy).not.toContain("command.cancel");
   });
 
-  it("refuses a command belonging to another session (R1-2)", async () => {
+  it("refuses a command belonging to another session", async () => {
     const otherSession = "sbx_cccccccccccccccccccccccccc";
     h.journal.run(
       `INSERT INTO sandboxes (session_id, display_name, machine_name, owner_id, state,
@@ -356,23 +352,23 @@ describe("derived command targets (§6 [R1-2])", () => {
 });
 
 // --------------------------------------------------------------------------
-// §8.7 fencing, end to end
+// End-to-end fencing
 // --------------------------------------------------------------------------
 
-describe("fencing attenuates live and restored targets (§8.7)", () => {
+describe("fencing attenuates live and restored targets", () => {
   it("a stale target keeps reads and loses writes without re-restoring", async () => {
     const live = target();
     await advanceFence(h, sessionId);
 
-    // §8.7: "Restored targets re-read the generation at every admit, so a
-    // stale in-memory target cannot mutate after a transfer."
+    // Restored targets re-read the generation at every admission, so a stale
+    // in-memory target cannot mutate after an authority transfer.
     expect(await codeOf(live.inspect())).toBe("ok");
     expect(await codeOf(live.stop("op-stop"))).toBe("fenced");
     expect(await codeOf(live.start("op-start"))).toBe("fenced");
     expect(await codeOf(live.destroy({ operationId: "op-destroy" }))).toBe("fenced");
   });
 
-  it("a stale ref still restores, read-only (§8.6)", async () => {
+  it("a stale ref still restores, read-only", async () => {
     await advanceFence(h, sessionId);
     const restored = restore();
     expect(restored.kind).toBe("session");
@@ -383,7 +379,7 @@ describe("fencing attenuates live and restored targets (§8.7)", () => {
     expect(await codeOf(restored.session.stop("op-stop"))).toBe("fenced");
   });
 
-  it("de-authorizes session AND command refs atomically (§8.7)", async () => {
+  it("de-authorizes session AND command refs atomically", async () => {
     insertCommand(COMMAND_ID, sessionId);
     const sessionTarget = target();
     const commandTarget = await sessionTarget.command(COMMAND_ID);

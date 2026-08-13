@@ -1,8 +1,4 @@
-/**
- * Sandbox lifecycle service. SPEC.md §8.5 (state machine, destruction order,
- * teardown honesty), §12 (admission policy), §11 (preview port), §8.7
- * (fencing at admit).
- */
+/** Sandbox lifecycle, admission, exposed ports, fencing, and destruction. */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -54,11 +50,11 @@ async function codeOf(work: Promise<unknown>): Promise<string> {
 }
 
 // --------------------------------------------------------------------------
-// create (§8.5, §12, §11)
+// Create
 // --------------------------------------------------------------------------
 
-describe("create (§8.5, §12)", () => {
-  it("persists the row before Machine.create and resolves to ready (§7, §8.3)", async () => {
+describe("create", () => {
+  it("persists the row before Machine.create and resolves to ready", async () => {
     const created = await h.service.create(OWNER, createRequest("op-create"));
 
     expect(created.info.state).toBe("ready");
@@ -90,7 +86,7 @@ describe("create (§8.5, §12)", () => {
     expect(operation?.state).toBe("succeeded");
   });
 
-  it("replays idempotently without creating a second machine (§8.2)", async () => {
+  it("replays idempotently without creating a second machine", async () => {
     const first = await h.service.create(OWNER, createRequest("op-same"));
     const second = await h.service.create(OWNER, createRequest("op-same"));
 
@@ -99,7 +95,7 @@ describe("create (§8.5, §12)", () => {
     expect(await h.backend.listMachines()).toHaveLength(1);
   });
 
-  it("rejects a replay with different params as operation-conflict (§8.2)", async () => {
+  it("rejects a replay with different params as operation-conflict", async () => {
     await h.service.create(OWNER, createRequest("op-x"));
     const code = await codeOf(
       h.service.create(OWNER, createRequest("op-x", { ttlSeconds: 60 })),
@@ -107,7 +103,7 @@ describe("create (§8.5, §12)", () => {
     expect(code).toBe("operation-conflict");
   });
 
-  it("allocates one loopback preview port per sandbox from 42000–42099 (§11)", async () => {
+  it("allocates one loopback preview port per sandbox from 42000–42099", async () => {
     const a = await h.service.create(OWNER, createRequest("op-p1", { exposePorts: [{ guest: 8787 }] }));
     const b = await h.service.create(OWNER, createRequest("op-p2", { exposePorts: [{ guest: 8787 }] }));
 
@@ -128,7 +124,7 @@ describe("create (§8.5, §12)", () => {
     expect(await h.backend.listPorts()).toEqual([]);
   });
 
-  it("rejects a malformed request with invalid-argument (§6)", async () => {
+  it("rejects a malformed request with invalid-argument", async () => {
     const code = await codeOf(
       h.service.create(OWNER, { operationId: "op-bad", resources: { cpus: 99, memoryMb: 1, storageGb: 0 } } as never),
     );
@@ -136,7 +132,7 @@ describe("create (§8.5, §12)", () => {
   });
 });
 
-describe("§12 admission policy", () => {
+describe("admission policy", () => {
   it("refuses the third concurrent non-destroyed sandbox with limit-exceeded", async () => {
     await h.service.create(OWNER, createRequest("op-1"));
     await h.service.create(OWNER, createRequest("op-2"));
@@ -198,7 +194,7 @@ describe("§12 admission policy", () => {
     },
   );
 
-  it("subtracts already-admitted memory, not current usage [rev-7]", async () => {
+  it("subtracts already-admitted memory, not current usage", async () => {
     const harness = createLifecycleHarness({
       hostTotalMb: 4096 + 2048 + 1024,
       resourceAllocation: { cpus: 1, memoryMb: 2048, storageGb: 1 },
@@ -230,7 +226,7 @@ describe("§12 admission policy", () => {
   });
 });
 
-describe("create failure (§8.4 pass 3 language)", () => {
+describe("create failure", () => {
   it("marks the row failed, releases the port, and leaks no machine", async () => {
     (h.backend as FakeBackend).setFailure("createMachine", "fail");
 
@@ -251,10 +247,10 @@ describe("create failure (§8.4 pass 3 language)", () => {
 });
 
 // --------------------------------------------------------------------------
-// stop / start (§8.5)
+// Stop and start
 // --------------------------------------------------------------------------
 
-describe("stop and start (§8.5)", () => {
+describe("stop and start", () => {
   let sessionId: string;
   let machineName: string;
 
@@ -277,7 +273,7 @@ describe("stop and start (§8.5)", () => {
     expect(eventKinds(sessionId)).toContain("sandbox-stopped");
   });
 
-  it("starts a stopped guest back to ready (F1)", async () => {
+  it("starts a stopped guest back to ready", async () => {
     await h.service.stop(lifecycle("op-stop"));
     const info = await h.service.start(lifecycle("op-start"));
     expect(info.state).toBe("ready");
@@ -285,7 +281,7 @@ describe("stop and start (§8.5)", () => {
     expect(eventKinds(sessionId)).toContain("sandbox-started");
   });
 
-  it("replays stop byte-identically (§8.2)", async () => {
+  it("replays stop byte-identically", async () => {
     const first = await h.service.stop(lifecycle("op-stop"));
     const replay = await h.service.stop(lifecycle("op-stop"));
     expect(replay).toEqual(first);
@@ -299,25 +295,25 @@ describe("stop and start (§8.5)", () => {
     }],
   ];
 
-  it.each(illegal)("refuses %s with invalid-state (§6.1 [rev-1])", async (_label, run) => {
+  it.each(illegal)("refuses %s with invalid-state", async (_label, run) => {
     expect(await codeOf(run(lifecycle))).toBe("invalid-state");
   });
 
-  it("leaves the sandbox truthfully ready when stop fails (§9.4)", async () => {
+  it("leaves the sandbox truthfully ready when stop fails", async () => {
     (h.backend as FakeBackend).setFailure("stop", "fail");
     expect(await codeOf(h.service.stop(lifecycle("op-stop")))).toBe("backend-failure");
     expect(row(sessionId)?.state).toBe("ready");
     expect(await h.backend.probeMachine(machineName)).toBe("running");
   });
 
-  it("returns a failed start to stopped (§8.4 pass 3)", async () => {
+  it("returns a failed start to stopped", async () => {
     await h.service.stop(lifecycle("op-stop"));
     (h.backend as FakeBackend).setFailure("connectMachine", "null");
     expect(await codeOf(h.service.start(lifecycle("op-start")))).toBe("backend-failure");
     expect(row(sessionId)?.state).toBe("stopped");
   });
 
-  it("fails a stale fencing generation before any effect (§8.7)", async () => {
+  it("fails a stale fencing generation before any effect", async () => {
     h.journal.run(`UPDATE sandboxes SET fencing_generation = 2 WHERE session_id = ?`, sessionId);
     expect(
       await codeOf(
@@ -329,10 +325,10 @@ describe("stop and start (§8.5)", () => {
 });
 
 // --------------------------------------------------------------------------
-// destroy (§8.5 destruction order and teardown honesty)
+// Destruction order and teardown behavior
 // --------------------------------------------------------------------------
 
-describe("destroy (§8.5)", () => {
+describe("destroy", () => {
   let sessionId: string;
   let machineName: string;
 
@@ -369,7 +365,7 @@ describe("destroy (§8.5)", () => {
     expect(row(sessionId)?.state).toBe("ready");
   });
 
-  it("deletes the machine and disk and releases the port immediately (§13)", async () => {
+  it("deletes the machine and disk and releases the port immediately", async () => {
     const result = await h.service.destroy(destroyRequest("op-destroy"));
 
     expect(result.finalCheckpoint).toEqual({ skipped: "discarded" });
@@ -396,7 +392,7 @@ describe("destroy (§8.5)", () => {
     expect(row(sessionId)?.state).toBe("destroyed");
   });
 
-  it("blocks every other mutation from the instant it admits (§8.5 [R1-4])", async () => {
+  it("blocks every other mutation from the instant it admits", async () => {
     // Park the row at `destroying` by making the delete hang past its bound.
     (h.backend as FakeBackend).setFailure("deleteMachine", "hang");
     const parked = h.service.destroy(destroyRequest("op-destroy"));
@@ -405,8 +401,7 @@ describe("destroy (§8.5)", () => {
     expect(await codeOf(parked)).toBe("outcome-unknown");
     expect(row(sessionId)?.state).toBe("destroying");
 
-    // §8.5: only replay of the same destroy succeeds; everything else is
-    // invalid-state.
+    // Only replay of the same destroy succeeds; every other mutation is invalid.
     expect(
       await codeOf(
         h.service.stop({ ownerId: OWNER, sessionId, operationId: "op-stop", fencingGeneration: 1 }),
@@ -417,7 +412,7 @@ describe("destroy (§8.5)", () => {
     expect(await codeOf(h.service.destroy(destroyRequest("op-destroy")))).toBe("outcome-unknown");
   });
 
-  it("parks at destroying on the 30 s bound and ignores a late return (§8.5 [rev-2])", async () => {
+  it("parks at destroying on the 30 s bound and ignores a late return", async () => {
     (h.backend as FakeBackend).setFailure("deleteMachine", "hang");
     const pending = h.service.destroy(destroyRequest("op-destroy"));
     await tick();
@@ -431,11 +426,11 @@ describe("destroy (§8.5)", () => {
       "op-destroy",
     );
     expect(operation?.state).toBe("outcome-unknown");
-    // The machine is still there; recovery pass 3 finishes the job.
+    // The machine is still there; transitional-state recovery finishes the job.
     expect(await h.backend.probeMachine(machineName)).not.toBe("missing");
   });
 
-  it("returns the row to its base state when destroy fails (§8.5 [rev-4])", async () => {
+  it("returns the row to its base state when destroy fails", async () => {
     (h.backend as FakeBackend).setFailure("deleteMachine", "fail");
     expect(await codeOf(h.service.destroy(destroyRequest("op-destroy")))).toBe("backend-failure");
     expect(row(sessionId)?.state).toBe("ready");
@@ -456,10 +451,10 @@ describe("destroy (§8.5)", () => {
 });
 
 // --------------------------------------------------------------------------
-// expiry (§8.5)
+// Expiry
 // --------------------------------------------------------------------------
 
-describe("expire (§8.5)", () => {
+describe("expire", () => {
   it("does nothing before the TTL elapses", async () => {
     const created = await h.service.create(OWNER, createRequest("op-create"));
     expect(await h.service.expire(created.sessionId)).toBeNull();
@@ -514,14 +509,14 @@ describe("inspect", () => {
     expect(info.sessionId).toBe(created.sessionId);
   });
 
-  it("reports invalid-reference for an unknown session (§6.1 [R1-1])", async () => {
+  it("reports invalid-reference for an unknown session", async () => {
     expect(await codeOf(h.service.inspect("sbx_zzzzzzzzzzzzzzzzzzzzzzzzzz"))).toBe(
       "invalid-reference",
     );
   });
 });
 
-describe("assertAdmissible (§8.5, §6.1 [rev-1])", () => {
+describe("assertAdmissible", () => {
   const cases: ReadonlyArray<[state: SandboxState, kind: "exec" | "stop" | "start" | "destroy", allowed: boolean]> = [
     ["ready", "exec", true],
     ["stopped", "exec", false],

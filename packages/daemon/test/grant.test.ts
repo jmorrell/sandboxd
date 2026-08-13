@@ -1,4 +1,4 @@
-/** The dev grant. SPEC.md §12 [R1-8], §6.1. */
+/** Development grant generation, persistence, authentication, and secrecy. */
 
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +41,7 @@ function wireOf(run: () => unknown): string {
   throw new Error("expected a SandboxdException");
 }
 
-describe("grant format (§12)", () => {
+describe("grant format", () => {
   it("generates exactly 43 base64url characters (32 bytes)", () => {
     for (let i = 0; i < 100; i += 1) {
       const grant = generateGrant();
@@ -73,7 +73,7 @@ describe("grant format (§12)", () => {
   });
 });
 
-describe("grant file lifecycle (§12, §8.1 [R1-11])", () => {
+describe("grant file lifecycle", () => {
   it("creates the file 0600 on first start and reuses it afterwards", () => {
     const root = tempRoot();
     const first = ensureDevGrant(root);
@@ -129,7 +129,7 @@ describe("grant file lifecycle (§12, §8.1 [R1-11])", () => {
   });
 });
 
-describe("authenticate (§12 [R1-8])", () => {
+describe("authenticate", () => {
   it("returns the dev principal for the right grant", () => {
     const grant = generateGrant();
     expect(authenticateGrant(grant, grant)).toBe(DEV_PRINCIPAL);
@@ -181,7 +181,7 @@ describe("authenticate (§12 [R1-8])", () => {
   });
 });
 
-describe("logging (§6.1)", () => {
+describe("logging", () => {
   it("exposes only a 6-char hash prefix, never the secret", () => {
     const grant = generateGrant();
     const prefix = grantLogPrefix(grant);

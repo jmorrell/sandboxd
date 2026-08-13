@@ -3,7 +3,7 @@
  * driven by the real `@sandboxd/client`.
  *
  * Nothing is stubbed between the two ends — the tests exercise `ws`, Cap'n
- * Web, the §6.2 limits and the §6.1 sanitization gate exactly as a client
+ * Web, the transport limits and the error-sanitization gate exactly as a client
  * would. That is deliberate: a transport tested against a mock proves nothing
  * about the transport.
  */
@@ -42,7 +42,7 @@ export interface RpcHarness {
   readonly url: string;
   /** Open a client connection; every one is closed by {@link dispose}. */
   open(): SandboxdConnection;
-  /** Model a daemon restart over the same state root (§3 F1, §8.4). */
+  /** Model a daemon restart over the same persistent state root. */
   restart(): Promise<RpcHarness>;
   dispose(): Promise<void>;
 }

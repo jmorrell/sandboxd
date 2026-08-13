@@ -1,5 +1,5 @@
 /**
- * SPEC.md §8.1: state root handling, PRAGMAs, forward-only migrations,
+ * Journal behavior: state root handling, PRAGMAs, forward-only migrations,
  * transactions, and the prune/compaction accounting.
  */
 
@@ -47,7 +47,7 @@ function openAt(stateRoot: string): Journal {
   return journal;
 }
 
-describe("state root (§8.1 [R1-11])", () => {
+describe("state root", () => {
   const modeSensitive = process.platform !== "win32";
 
   it.skipIf(!modeSensitive)("creates the state root 0700 and the journal 0600", () => {
@@ -100,7 +100,7 @@ describe("state root (§8.1 [R1-11])", () => {
   });
 });
 
-describe("pragmas (§8.1 operational bounds)", () => {
+describe("pragmas (operational bounds)", () => {
   it("enables WAL on a file-backed journal", () => {
     const journal = openAt(tempRoot());
     expect(String(journal.pragma("journal_mode")).toLowerCase()).toBe("wal");
@@ -141,8 +141,8 @@ describe("pragmas (§8.1 operational bounds)", () => {
   });
 });
 
-describe("migrations (§8.1 forward-only, PRAGMA user_version)", () => {
-  it("creates every §8.1 table and stamps the version", () => {
+describe("forward-only migrations using PRAGMA user_version", () => {
+  it("creates every table and stamps the version", () => {
     const journal = openAt(tempRoot());
     const names = journal
       .queryAll<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`)
@@ -223,7 +223,7 @@ describe("schema constraints", () => {
   });
 });
 
-describe("withTx (§8.3)", () => {
+describe("withTx", () => {
   it("commits on success", () => {
     const journal = openAt(tempRoot());
     journal.withTx((db) => {
@@ -279,7 +279,7 @@ describe("withTx (§8.3)", () => {
   });
 });
 
-describe("prune accounting and capacity (§8.1 [rev-8])", () => {
+describe("prune accounting and capacity", () => {
   it("does not compact below the threshold", () => {
     const root = tempRoot();
     const journal = Journal.open({ stateRoot: root, compactThresholdBytes: 1_000_000 });

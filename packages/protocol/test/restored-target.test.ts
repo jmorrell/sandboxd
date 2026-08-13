@@ -27,7 +27,7 @@ const COMMAND_INFO = {
   createdAt: 0,
 };
 
-describe("RestoredTarget info (§6, §6.3)", () => {
+describe("RestoredTarget info", () => {
   it.each([
     ["a session target", { kind: "session", info: SANDBOX_INFO }],
     ["a command target", { kind: "command", info: COMMAND_INFO }],

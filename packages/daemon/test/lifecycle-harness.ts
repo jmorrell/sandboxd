@@ -4,9 +4,8 @@
  *
  * It lives here (rather than under `test/contract/`) so both consumers use one
  * definition of "restart the daemon": close the journal, re-open it at the same
- * state root, and re-attach the backend to its durable state. SPEC.md §3 F1
- * makes that distinction load-bearing — guests die with the daemon, disks do
- * not — and every §8.4 recovery test depends on modelling it honestly.
+ * state root, and re-attach the backend to its durable state. Guests die with
+ * the daemon while disks survive, so recovery tests must model that boundary.
  */
 
 import { mkdtempSync, rmSync } from "node:fs";
@@ -33,8 +32,8 @@ import { SessionMutex } from "../src/sessions/mutex.js";
  *
  * `persistedRoot` is whatever the backend needs to re-attach to its durable
  * state across a daemon restart. For the fake it is the {@link FakeHost} root;
- * a future `SmolLocalBackend` fixture ignores it, because the SDK's machine
- * records persist on their own (§3 F1).
+ * another backend fixture may ignore it when its machine records persist on
+ * their own.
  */
 export interface BackendFixture {
   readonly name: SandboxBackend["id"];
@@ -58,11 +57,7 @@ export const FAKE_BACKEND_FIXTURE: BackendFixture = {
   },
 };
 
-/**
- * Backends the contract suite runs against. §16: "Contract suite runs on
- * `FakeBackend` everywhere and on `SmolLocalBackend` on debian-mbp
- * (`SANDBOXD_IT=1`)" — the second fixture slots in here when step 5 lands.
- */
+/** Backends exercised by the backend-neutral contract suite. */
 export const CONTRACT_BACKENDS: readonly BackendFixture[] = [FAKE_BACKEND_FIXTURE];
 
 export interface LifecycleHarnessOptions {
@@ -89,7 +84,7 @@ export interface LifecycleHarness {
   readonly service: SandboxService;
   reconcile(): Promise<ReconcileReport>;
   /**
-   * Model a daemon restart (§3 F1): the journal is re-opened over the same
+   * Model a daemon restart: the journal is re-opened over the same
    * state root and the backend re-attaches to its durable state, so every
    * guest is gone but every disk remains. The returned harness owns disposal;
    * the old one must not be used afterwards.
@@ -142,8 +137,7 @@ function build(
     config,
     ids: new SequentialIdSource(),
     names: new SequentialNameSource(),
-    // §12's live-pressure probe is host-specific; tests pin it so the formula
-    // under test is the reservation one.
+    // Pin the host-specific pressure probe so tests isolate reservation logic.
     hostMemAvailableMb: options.hostMemAvailableMb ?? (() => 1_000_000),
   });
 
@@ -187,7 +181,7 @@ export function createLifecycleHarness(
 
 export const OWNER = "owner-dev";
 
-/** A minimal valid `CreateSandboxRequest` (§6.3 bounds, §12 maxima). */
+/** A minimal valid `CreateSandboxRequest`. */
 export function createRequest(
   operationId: string,
   overrides: Partial<CreateSandboxRequest> = {},

@@ -1,9 +1,9 @@
 /**
  * Display-name generation.
  *
- * "`displayName`: `adjective-noun-suffix4` from curated in-repo word lists,
+ * `displayName` is `adjective-noun-suffix4` from curated in-repo word lists:
  * crypto-random, 4-char base32 suffix, unique in the journal, persisted before
- * `Machine.create`. smol machine name = `sbx-<displayName>` [A0 F9]."
+ * `Machine.create`. The smol machine name is `sbx-<displayName>`.
  *
  * The word lists live in this directory (`adjectives.ts`, `nouns.ts`) and
  * deliberately not in `@sandboxd/protocol`: only the

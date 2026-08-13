@@ -25,7 +25,7 @@ const BASE = {
   },
 } as const;
 
-describe("BackendCapabilities (§6.4)", () => {
+describe("BackendCapabilities", () => {
   it("accepts a complete smol-local claim", () => {
     expectAccepts(BackendCapabilitiesSchema, BASE);
   });
@@ -44,13 +44,13 @@ describe("BackendCapabilities (§6.4)", () => {
     ["a missing protocolVersion", without(BASE, "protocolVersion")],
     ["an unknown backend id", withField(BASE, { backend: { id: "tensorlake", version: "1" } })],
     ["an empty backend version", withField(BASE, { backend: { id: "fake", version: "" } })],
-    ["a missing backend version (§14: the pin is the version)", withField(BASE, { backend: { id: "fake" } })],
+    ["a missing backend version", withField(BASE, { backend: { id: "fake" } })],
   ])("rejects %s", (_label, value) => {
     expectRejects(BackendCapabilitiesSchema, value);
   });
 
   it.each([
-    ["guestEgress: enabled (§12 default-deny)", { guestEgress: "enabled", hostnameAllowlist: false, cidrAllowlist: false }],
+    ["guestEgress: enabled", { guestEgress: "enabled", hostnameAllowlist: false, cidrAllowlist: false }],
     ["guestEgress: allowlist", { guestEgress: "allowlist", hostnameAllowlist: false, cidrAllowlist: false }],
     ["hostnameAllowlist: true", { guestEgress: "disabled", hostnameAllowlist: true, cidrAllowlist: false }],
     ["cidrAllowlist: true", { guestEgress: "disabled", hostnameAllowlist: false, cidrAllowlist: true }],
@@ -59,7 +59,7 @@ describe("BackendCapabilities (§6.4)", () => {
     expectRejects(BackendCapabilitiesSchema, withField(BASE, { network }));
   });
 
-  it("rejects secrets.injection: true (§12)", () => {
+  it("rejects secrets.injection: true", () => {
     expectRejects(BackendCapabilitiesSchema, withField(BASE, { secrets: { injection: true } }));
   });
 
@@ -84,7 +84,7 @@ describe("BackendCapabilities (§6.4)", () => {
     ["lifecycle", "persistentDisk"],
     ["process", "exec"],
     ["ingress", "http"],
-  ])("rejects a missing %s.%s claim (§6.4: absences are not claims)", (group, key) => {
+  ])("rejects a missing %s.%s claim", (group, key) => {
     const section =
       group === "lifecycle"
         ? without(BASE.lifecycle, key)
@@ -123,8 +123,8 @@ describe("BackendCapabilities (§6.4)", () => {
   });
 });
 
-describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
-  it("matches the spec's lifecycle claims", () => {
+describe("SMOL_LOCAL_CAPABILITIES", () => {
+  it("reports its lifecycle capabilities", () => {
     expect(SMOL_LOCAL_CAPABILITIES.lifecycle).toEqual({
       persistentDisk: true,
       stopStart: true,
@@ -134,7 +134,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
     });
   });
 
-  it("matches the spec's process claims", () => {
+  it("reports its process capabilities", () => {
     expect(SMOL_LOCAL_CAPABILITIES.process).toEqual({
       exec: true,
       streamingOutput: true,
@@ -146,7 +146,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
     });
   });
 
-  it("matches the spec's ingress claims", () => {
+  it("reports its ingress capabilities", () => {
     expect(SMOL_LOCAL_CAPABILITIES.ingress).toEqual({
       mode: "predeclared-loopback",
       http: true,
@@ -157,7 +157,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
     });
   });
 
-  it("matches the spec's network claims", () => {
+  it("reports its network capabilities", () => {
     expect(SMOL_LOCAL_CAPABILITIES.network).toEqual({
       guestEgress: "unrestricted",
       hostnameAllowlist: false,
@@ -172,7 +172,7 @@ describe("SMOL_LOCAL_CAPABILITIES (§6.4 truthful claims)", () => {
     }
   });
 
-  it("never claims a deferred capability (§18)", () => {
+  it("never claims a deferred capability", () => {
     expect(SMOL_LOCAL_CAPABILITIES.process.pty).toBe(false);
     expect(SMOL_LOCAL_CAPABILITIES.process.stdin).toBe(false);
     expect(SMOL_LOCAL_CAPABILITIES.lifecycle.vmSnapshot).toBe(false);

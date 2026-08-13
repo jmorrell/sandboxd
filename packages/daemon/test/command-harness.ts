@@ -1,9 +1,9 @@
 /**
- * Fixture for the §9 command runtime.
+ * Fixture for the managed command runtime.
  *
  * `FakeBackend` runs real host child processes in real process groups, so
- * these tests exercise §9.2's shim, §9.4's SIGTERM→SIGKILL escalation and
- * §9.3's "closed without an exit" against a real kernel. That makes reaping
+ * these tests exercise the command shim, SIGTERM→SIGKILL escalation, and
+ * streams that close without an exit event against a real kernel. That makes reaping
  * non-negotiable: {@link CommandHarness.dispose} SIGKILLs every process group
  * the backend ever spawned, so a looping fixture can never outlive its test.
  */
@@ -60,7 +60,7 @@ export interface CommandHarness {
   /**
    * Advance the injected Clock in steps until `check` holds.
    *
-   * Daemon timers (§9.4's 5 s grace, §9.4's 10 s settle budget) are armed
+   * Daemon cancellation and settlement timers are armed
    * asynchronously, so a single `advance()` can fire before the timer exists.
    * Stepping while polling removes that race without making the test sleep.
    */
@@ -111,10 +111,10 @@ export async function createCommandHarness(
   let spoolOptions: ConstructorParameters<typeof CommandSpool>[0] = {
     journal,
     clock,
-    // §9.5 flushes "<= 50 ms or 64 KiB". The 50 ms half runs on the injected
+    // The spool flushes on either its time or byte threshold. Time runs on the injected
     // Clock, which a test drives deliberately; defaulting the byte threshold
     // to 1 makes every chunk commit immediately so a test that is exercising
-    // §9.2/§9.4 never has to advance the clock just to see output. The timer
+    // command test never has to advance the clock just to see output. The timer
     // path has its own tests in `spool.test.ts`.
     flushBytes: options.flushBytes ?? 1,
   };
@@ -233,7 +233,7 @@ export async function createCommandHarness(
   return harness;
 }
 
-/** A shell fixture that ignores SIGTERM, for §9.4's SIGKILL path. */
+/** A shell fixture that ignores SIGTERM to exercise SIGKILL escalation. */
 export const SIGTERM_IGNORING = [
   "/bin/sh",
   "-c",

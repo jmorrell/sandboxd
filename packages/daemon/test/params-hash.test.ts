@@ -1,5 +1,5 @@
 /**
- * SPEC.md §8.2 canonical `params_hash`, and the §8.1 [rev-8] invariant that
+ * Canonical `params_hash` behavior and the invariant that
  * environment *values* are covered by the hash but never persisted.
  */
 
@@ -118,8 +118,8 @@ describe("hashParams", () => {
     expect(hashParams({ argv: ["node", "-e", "1"] })).toBe(hashParams({ argv: ["node", "-e", "1"] }));
   });
 
-  // SPEC.md §8.1 [rev-8]: "the journal stores env names and the canonical
-  // params hash (which covers the values)".
+  // The journal stores environment names while the canonical parameter hash
+  // covers their values without exposing them.
   it("covers env values", () => {
     const base = { argv: ["printenv"], env: { TOKEN: "secret-one" } };
     const changed = { argv: ["printenv"], env: { TOKEN: "secret-two" } };

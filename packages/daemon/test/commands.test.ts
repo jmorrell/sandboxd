@@ -1,6 +1,4 @@
-/**
- * The §9 command runtime against `FakeBackend`. SPEC.md §9.1–§9.6, §8.3.
- */
+/** Command runtime behavior against FakeBackend. */
 
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,10 +34,10 @@ async function codeOf(work: Promise<unknown>): Promise<string> {
 }
 
 // --------------------------------------------------------------------------
-// §9.2 launch handshake
+// Launch handshake
 // --------------------------------------------------------------------------
 
-describe("shim and handshake (§9.2)", () => {
+describe("shim and handshake", () => {
   it("parses the handshake and never spools it", () => {
     const id = "cmd_aaaaaaaaaaaaaaaaaaaaaaaaaa";
     const line = `${HANDSHAKE_PREFIX} ${id}\n`;
@@ -54,7 +52,7 @@ describe("shim and handshake (§9.2)", () => {
     });
   });
 
-  it("parses a pidfile strictly, against the boot id (§9.4)", () => {
+  it("parses a pidfile strictly, against the boot id", () => {
     expect(parsePidfile("1234 boot-a", "boot-a")).toBe(1234);
     expect(parsePidfile(" 1234 boot-a \n", "boot-a")).toBe(1234);
     // Wrong boot: a pgid from a previous boot must never be signalled.
@@ -90,7 +88,7 @@ describe("shim and handshake (§9.2)", () => {
     expect(state.child?.pid).toBeGreaterThan(1);
   });
 
-  it("applies the user environment without letting argv[0] forge one (§9.1 [R1-10])", async () => {
+  it("applies the user environment without letting argv[0] forge one", async () => {
     h = await createCommandHarness();
     const created = await h.exec(["/bin/sh", "-c", "echo $GREETING"], {
       env: { GREETING: "hello-env" },
@@ -98,12 +96,12 @@ describe("shim and handshake (§9.2)", () => {
     await h.waitTerminal(created.commandId);
     expect(h.outputText(created.commandId)).toBe("hello-env\n");
 
-    // §9.1 denylists PATH; an argv[0] shaped like an assignment must not
+    // The environment policy denies PATH; an argv[0] shaped like an assignment must not
     // sneak past `env` and reinstate it.
     expect(await codeOf(h.exec(["PATH=/nonexistent", "true"]))).toBe("backend-failure");
   });
 
-  it("fails the launch when the stream ends before the handshake (§9.2)", async () => {
+  it("fails the launch when the stream ends before the handshake", async () => {
     h = await createCommandHarness();
     h.backend.setFailure("execStream", "fail");
     expect(await codeOf(h.exec(["/bin/sh", "-c", "true"]))).toBe("backend-failure");
@@ -111,7 +109,7 @@ describe("shim and handshake (§9.2)", () => {
     const row = h.journal.queryOne<{ state: string; reason_code: string | null }>(
       `SELECT state, reason_code FROM commands ORDER BY created_at DESC LIMIT 1`,
     );
-    // "the command is `failed` (`launch-failed`), never `outcome-unknown`".
+    // A launch failure is definitive rather than an unknown outcome.
     expect(row?.state).toBe("failed");
     expect(row?.reason_code).toBe("launch-failed");
 
@@ -122,7 +120,7 @@ describe("shim and handshake (§9.2)", () => {
     expect(operation?.state).not.toBe("outcome-unknown");
   });
 
-  it("fails the launch when the runner cannot spawn argv[0] (§9.2)", async () => {
+  it("fails the launch when the runner cannot spawn argv[0]", async () => {
     h = await createCommandHarness();
     expect(await codeOf(h.exec(["/definitely/not/a/program"]))).toBe("backend-failure");
 
@@ -131,7 +129,7 @@ describe("shim and handshake (§9.2)", () => {
     );
     expect(row?.state).toBe("failed");
     expect(row?.reason_code).toBe("launch-failed");
-    // §9.2 is explicit that this is never `outcome-unknown`.
+    // Failure to spawn the requested executable is definitive.
     const operation = h.journal.queryOne<{ state: string }>(
       `SELECT state FROM operations WHERE kind = 'exec' ORDER BY created_at DESC LIMIT 1`,
     );
@@ -142,7 +140,7 @@ describe("shim and handshake (§9.2)", () => {
     )!.command_id))).toBe("");
   });
 
-  it("writes env names but never env values (§8.1 [rev-8])", async () => {
+  it("writes env names but never env values", async () => {
     h = await createCommandHarness();
     const secret = "s3cr3t-value-not-persisted";
     const created = await h.exec(["/bin/sh", "-c", "true"], { env: { TOKEN: secret } });
@@ -158,10 +156,10 @@ describe("shim and handshake (§9.2)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §9.3 terminal truth
+// Terminal truth
 // --------------------------------------------------------------------------
 
-describe("terminal truth (§9.3)", () => {
+describe("terminal truth", () => {
   const exits: ReadonlyArray<[label: string, script: string, state: string, code: number]> = [
     ["zero exit succeeds", "exit 0", "succeeded", 0],
     ["non-zero exit fails", "exit 7", "failed", 7],
@@ -177,7 +175,7 @@ describe("terminal truth (§9.3)", () => {
     expect(row.reason_code).toBeNull();
   });
 
-  it("commits the terminal event and the terminal state together (§9.3 [R2-8])", async () => {
+  it("commits the terminal event and the terminal state together", async () => {
     h = await createCommandHarness();
     const created = await h.exec(["/bin/sh", "-c", "echo a; exit 3"]);
     const row = await h.waitTerminal(created.commandId);
@@ -189,7 +187,7 @@ describe("terminal truth (§9.3)", () => {
     const last = events.at(-1)!;
     expect(last.kind).toBe("exit");
     expect(JSON.parse(Buffer.from(last.data).toString())).toEqual({ exitCode: 3 });
-    // Sequences are contiguous from 1 (§6; §3 F5 gives none of their own).
+    // Sequences are contiguous from 1; stream events carry no independent cursor.
     expect(events.map((event) => event.sequence)).toEqual(
       events.map((_event, index) => index + 1),
     );
@@ -221,7 +219,7 @@ describe("terminal truth (§9.3)", () => {
     );
   });
 
-  it("succeeds the exec operation independently of the command's exit (§9.3)", async () => {
+  it("succeeds the exec operation independently of the command's exit", async () => {
     h = await createCommandHarness();
     const created = await h.exec(["/bin/sh", "-c", "exit 9"]);
     await h.waitTerminal(created.commandId);
@@ -234,10 +232,10 @@ describe("terminal truth (§9.3)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §9.4 cancellation and timeouts
+// Cancellation and timeouts
 // --------------------------------------------------------------------------
 
-describe("cancellation (§9.4)", () => {
+describe("cancellation", () => {
   it("commits `canceled` only once the stream settles", async () => {
     h = await createCommandHarness();
     const created = await h.exec(BUSY_LOOP);
@@ -267,7 +265,7 @@ describe("cancellation (§9.4)", () => {
     expect(JSON.parse(Buffer.from(last.data).toString())).toEqual({ reasonCode: "canceled" });
   });
 
-  it("escalates to SIGKILL when SIGTERM is ignored (§9.4)", async () => {
+  it("escalates to SIGKILL when SIGTERM is ignored", async () => {
     h = await createCommandHarness();
     const created = await h.exec(SIGTERM_IGNORING);
     await h.waitFor(() => h!.outputText(created.commandId).includes("ready"));
@@ -298,12 +296,12 @@ describe("cancellation (§9.4)", () => {
     expect(row.reason_code).toBe("canceled");
   });
 
-  it("stays `cancel_requested` when the stream will not settle (§9.4)", async () => {
+  it("stays `cancel_requested` when the stream will not settle", async () => {
     h = await createCommandHarness();
     const created = await h.exec(BUSY_LOOP);
     await h.waitFor(() => h!.outputText(created.commandId).includes("looping"));
 
-    // §9.4/§8.5: "the spec deliberately claims **no** stronger mechanism".
+    // Holding stream settlement models a backend that cannot confirm termination.
     h.backend.setStreamSettleHold(true);
 
     const cancelled = h.commands.cancel({
@@ -333,7 +331,7 @@ describe("cancellation (§9.4)", () => {
     expect(h.row(created.commandId).ended_at).toBeNull();
   });
 
-  it("rejects a command from another session (§6 [R1-2])", async () => {
+  it("rejects a command from another session", async () => {
     h = await createCommandHarness();
     const created = await h.exec(["/bin/sh", "-c", "exit 0"]);
     await h.waitTerminal(created.commandId);
@@ -351,7 +349,7 @@ describe("cancellation (§9.4)", () => {
   });
 });
 
-describe("timeouts (§9.4 [rev-3])", () => {
+describe("timeouts", () => {
   it("terminalizes `timeout` on the injected Clock", async () => {
     h = await createCommandHarness();
     const created = await h.exec(BUSY_LOOP, { timeoutSeconds: 30 });
@@ -396,10 +394,10 @@ describe("timeouts (§9.4 [rev-3])", () => {
 });
 
 // --------------------------------------------------------------------------
-// §9.4 stop-order
+// Stop ordering
 // --------------------------------------------------------------------------
 
-describe("stop-order (§9.4)", () => {
+describe("stop-order", () => {
   it("cancels running commands and lets the stop succeed", async () => {
     h = await createCommandHarness();
     const created = await h.exec(BUSY_LOOP);
@@ -414,8 +412,7 @@ describe("stop-order (§9.4)", () => {
 
     expect(stopped.state).toBe("stopped");
     const row = await h.waitTerminal(created.commandId);
-    // §9.4: "commands whose streams end without exit events become
-    // `interrupted` (`guest-stop`)".
+    // A stream that ends without an exit event is interrupted by the guest stop.
     expect(row.state).toBe("interrupted");
     expect(row.reason_code).toBe("guest-stop");
     expect(row.cancel_cause).toBe("stop");
@@ -445,12 +442,12 @@ describe("stop-order (§9.4)", () => {
     await h.advanceUntil(() => settled, SIGTERM_GRACE_MS);
 
     expect(await codeOf(stopping)).toBe("limit-exceeded");
-    // §9.4: "leave the sandbox truthfully `ready`".
+    // A failed stop leaves the sandbox truthfully `ready`.
     expect((await h.sandboxes.inspect(h.sessionId)).state).toBe("ready");
     expect(h.row(created.commandId).state).toBe("cancel_requested");
   });
 
-  it("stops a detached TERM-ignoring job without wedging the SDK (§9.4)", async () => {
+  it("stops a detached TERM-ignoring job without wedging the SDK", async () => {
     h = await createCommandHarness();
     const created = await h.exec(SIGTERM_IGNORING);
     await h.waitFor(() => h!.outputText(created.commandId).includes("ready"));
@@ -477,10 +474,10 @@ describe("stop-order (§9.4)", () => {
 });
 
 // --------------------------------------------------------------------------
-// §9.6 aggregate limits
+// Aggregate limits
 // --------------------------------------------------------------------------
 
-describe("aggregate limits (§9.6)", () => {
+describe("aggregate limits", () => {
   it("runs a second command and polls output while the first remains live", async () => {
     h = await createCommandHarness();
     const long = await h.exec([
@@ -553,7 +550,7 @@ describe("aggregate limits (§9.6)", () => {
 
     expect(await codeOf(h.exec(["/bin/sh", "-c", "true"]))).toBe("limit-exceeded");
 
-    // §9.6's window is an hour of wall time on the injected Clock.
+    // The rate-limit window is an hour of wall time on the injected clock.
     h.clock.advance(3_600_001);
     const created = await h.exec(["/bin/sh", "-c", "true"]);
     expect((await h.waitTerminal(created.commandId)).state).toBe("succeeded");

@@ -27,10 +27,10 @@ const BASE_CREATE = {
   operationId: VALID_OPERATION_ID,
 } as const;
 
-describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
+describe("CreateSandboxRequest", () => {
   it.each([
     ["the minimal form", BASE_CREATE],
-    ["a 24 h ttl (§8.5 max)", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX })],
+    ["the maximum 24 h ttl", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX })],
     ["a 1 s ttl", withField(BASE_CREATE, { ttlSeconds: 1 })],
     ["no exposed ports", withField(BASE_CREATE, { exposePorts: [] })],
     ["the single predeclared exposed port", withField(BASE_CREATE, { exposePorts: [{ guest: PREVIEW_GUEST_PORT }] })],
@@ -43,12 +43,12 @@ describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
     ["ttlSeconds over 24 h", withField(BASE_CREATE, { ttlSeconds: TTL_SECONDS_MAX + 1 })],
     ["ttlSeconds of 0", withField(BASE_CREATE, { ttlSeconds: 0 })],
     ["fractional ttlSeconds", withField(BASE_CREATE, { ttlSeconds: 1.5 })],
-    ["two port declarations (§11: only one)", withField(BASE_CREATE, { exposePorts: [{ guest: 8787 }, { guest: 8787 }] })],
+    ["two port declarations when only one is allowed", withField(BASE_CREATE, { exposePorts: [{ guest: 8787 }, { guest: 8787 }] })],
     ["a caller-chosen guest port", withField(BASE_CREATE, { exposePorts: [{ guest: 3000 }] })],
     ["a caller-chosen host port", withField(BASE_CREATE, { exposePorts: [{ guest: 8787, host: 42000 }] })],
     ["a caller-chosen address", withField(BASE_CREATE, { exposePorts: [{ guest: 8787, address: "0.0.0.0" }] })],
     ["an unknown top-level key", withField(BASE_CREATE, { image: "alpine:3" })],
-    ["a network request (§12 default-deny)", withField(BASE_CREATE, { network: true })],
+    ["a network request under default-deny policy", withField(BASE_CREATE, { network: true })],
     ["a caller-supplied displayName", withField(BASE_CREATE, { displayName: VALID_DISPLAY_NAME })],
   ])("rejects %s", (_label, value) => {
     expectRejects(CreateSandboxRequestSchema, value);
@@ -61,7 +61,7 @@ describe("CreateSandboxRequest (§6.3, §11, §12)", () => {
   });
 });
 
-describe("SandboxResourceInfo (§6.3 [TL-11])", () => {
+describe("SandboxResourceInfo", () => {
   it.each([
     ["configured only", { configured: { cpus: 2, memoryMb: 3072, storageGb: 10 } }],
     [
@@ -107,7 +107,7 @@ const BASE_INFO = {
   workspaceGeneration: 0,
 } as const;
 
-describe("SandboxInfo (§6.3: explicit client-visible fields)", () => {
+describe("SandboxInfo client-visible fields", () => {
   it.each([
     ["the minimal ready form", BASE_INFO],
     ["a failed sandbox with both reason and error codes", withField(BASE_INFO, {
@@ -132,12 +132,12 @@ describe("SandboxInfo (§6.3: explicit client-visible fields)", () => {
     ["an unknown lastErrorCode", withField(BASE_INFO, { lastErrorCode: "kaboom" })],
     ["a negative workspaceGeneration", withField(BASE_INFO, { workspaceGeneration: -1 })],
     ["a negative createdAt", withField(BASE_INFO, { createdAt: -1 })],
-    ["missing expiresAt (§8.5: expiry always applies)", without(BASE_INFO, "expiresAt")],
+    ["missing expiresAt because expiry always applies", without(BASE_INFO, "expiresAt")],
     ["missing exposedPorts", without(BASE_INFO, "exposedPorts")],
     ["missing resources", without(BASE_INFO, "resources")],
-    ["the owner id (authorization state, §8.6)", withField(BASE_INFO, { ownerId: "jmorrell" })],
-    ["the fencing generation (§8.7)", withField(BASE_INFO, { fencingGeneration: 3 })],
-    ["the host machine name (§6.1: host detail stays internal)", withField(BASE_INFO, { machineName: "sbx-brave-otter-a2b3" })],
+    ["the owner id because authorization state is internal", withField(BASE_INFO, { ownerId: "jmorrell" })],
+    ["the fencing generation", withField(BASE_INFO, { fencingGeneration: 3 })],
+    ["the internal host machine name", withField(BASE_INFO, { machineName: "sbx-brave-otter-a2b3" })],
     ["the allocated host port", withField(BASE_INFO, { previewHostPort: 42000 })],
     ["a free-text last error", withField(BASE_INFO, { lastError: "ENOSPC: /home/jmorrell" })],
   ])("rejects %s", (_label, value) => {
@@ -145,7 +145,7 @@ describe("SandboxInfo (§6.3: explicit client-visible fields)", () => {
   });
 });
 
-describe("destroy (§6, §8.5)", () => {
+describe("destroy", () => {
   it.each([
     ["the minimal request", { operationId: VALID_OPERATION_ID }],
     ["an explicit discard", { operationId: VALID_OPERATION_ID, discardWorkspace: true }],
@@ -163,7 +163,7 @@ describe("destroy (§6, §8.5)", () => {
   });
 });
 
-describe("DestroyResult (§8.5: checkpointId | { skipped: reasonCode })", () => {
+describe("DestroyResult checkpoint or skipped result", () => {
   it("accepts a committed final checkpoint", () => {
     expectAccepts(DestroyResultSchema, { finalCheckpoint: VALID_CHECKPOINT_ID });
   });

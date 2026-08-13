@@ -1,16 +1,4 @@
-/**
- * The backend-neutral contract suite — command subset. SPEC.md §9, §16.
- *
- * Acceptance-shaped: step 5 (concurrent commands with interleaved streamed
- * output), step 8 (resume from a retained cursor; a pruned cursor reports
- * `cursor-pruned` with the earliest retained sequence), step 10 (a daemon
- * restart interrupts every running command), and the FakeBackend half of step
- * 15 (cancellation truth).
- *
- * §16 [TL-12] additions exercised here: "output replay follows the advertised
- * cursor semantics", and that a workspace-less backend still reports
- * `process.*` truthfully through §6.4.
- */
+/** Backend-neutral command behavior: concurrency, retained output, recovery, and cancellation. */
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -46,7 +34,7 @@ function text(events: readonly CommandEvent[], kind: "stdout" | "stderr"): strin
 }
 
 describe("command contract [fake]", () => {
-  it("runs concurrent commands with interleaved stdout/stderr and exits (§16 step 5)", async () => {
+  it("runs concurrent commands with interleaved stdout/stderr and exits", async () => {
     h = await createCommandHarness();
 
     const commands = await Promise.all([
@@ -86,7 +74,7 @@ describe("command contract [fake]", () => {
     expect(text(events, "stderr")).toBe("to-err\n");
   });
 
-  it("resumes from a retained cursor, and reports a pruned one (§16 step 8)", async () => {
+  it("resumes from a retained cursor, and reports a pruned one", async () => {
     h = await createCommandHarness({ commandCapBytes: 64 });
     const created = await h.exec([
       "/bin/sh",
@@ -120,7 +108,7 @@ describe("command contract [fake]", () => {
     });
   });
 
-  it("cancels a busy loop only once the stream settles (§16 step 15)", async () => {
+  it("cancels a busy loop only once the stream settles", async () => {
     h = await createCommandHarness();
     const created = await h.exec(BUSY_LOOP);
     await h.waitFor(() => h!.outputText(created.commandId).includes("looping"));
@@ -137,14 +125,14 @@ describe("command contract [fake]", () => {
     const row = await h.waitTerminal(created.commandId);
     expect(row.state).toBe("canceled");
     expect(row.reason_code).toBe("canceled");
-    // §9.3: no exit was observed, so none is claimed.
+    // Cancellation without an observed exit must not invent an exit code.
     expect(row.exit_code).toBeNull();
 
     const events = await collect(h.spool.subscribe(created.commandId, 0).events);
     expect(events.at(-1)).toMatchObject({ kind: "error", reasonCode: "canceled" });
   });
 
-  it("terminalizes running commands on a daemon restart (§16 step 10, §8.4 pass 2)", async () => {
+  it("terminalizes running commands on a daemon restart", async () => {
     h = await createCommandHarness();
     const created = await h.exec(BUSY_LOOP);
     await h.waitFor(() => h!.outputText(created.commandId).includes("looping"));
@@ -152,8 +140,8 @@ describe("command contract [fake]", () => {
     const commandId = created.commandId;
     const sequenceBefore = h.row(commandId).next_sequence;
 
-    // The daemon dies (§3 F1): its journal closes with the command still
-    // `running`, and recovery is what tells the truth about it.
+    // The journal closes with the command still `running`; recovery records
+    // the interruption after the daemon restarts.
     const { Journal } = await import("../../packages/daemon/src/journal/db.js");
     const { Reconciler } = await import("../../packages/daemon/src/recovery/reconcile.js");
     const { FakeBackend, FakeHost } = await import("../../packages/daemon/src/backend/fake.js");
@@ -179,8 +167,7 @@ describe("command contract [fake]", () => {
     expect(row.state).toBe("interrupted");
     expect(row.reason_code).toBe("daemon-restart");
 
-    // §8.4/§9.3: the terminal error event landed at the sequence the command
-    // was holding, in the same transaction.
+    // The terminal error occupies the next sequence in the same transaction.
     const terminal = journal.queryOne<{ kind: string; data: Uint8Array }>(
       `SELECT kind, data FROM command_output WHERE command_id = ? AND sequence = ?`,
       commandId,
@@ -192,7 +179,7 @@ describe("command contract [fake]", () => {
     });
     expect(row.next_sequence).toBe(sequenceBefore + 1);
 
-    // The held exec operation succeeded: its launch was durable (§9.3).
+    // The exec operation remains successful because its launch was durable.
     const operation = journal.queryOne<{ state: string }>(
       `SELECT state FROM operations WHERE kind = 'exec' ORDER BY created_at DESC LIMIT 1`,
     );
@@ -200,7 +187,7 @@ describe("command contract [fake]", () => {
     journal.close();
   });
 
-  it("keeps a command's output readable after it finishes (§9.5 durability)", async () => {
+  it("keeps a command's output readable after it finishes", async () => {
     h = await createCommandHarness();
     const created = await h.exec(["/bin/sh", "-c", "echo durable"]);
     await h.waitTerminal(created.commandId);

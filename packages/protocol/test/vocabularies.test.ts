@@ -26,13 +26,12 @@ import {
 import { expectAccepts, expectRejects } from "./helpers.js";
 
 /**
- * SPEC.md §6.1: "All vocabularies live in `packages/protocol` and are
- * exhaustive." These tables pin the exact membership so a silent addition or
- * removal fails the merge gate (§6.3).
+ * Enumerate every protocol vocabulary so additions and removals require an
+ * explicit test update.
  */
 const VOCABULARIES = [
   {
-    name: "ERROR_CODES (§6.1)",
+    name: "ERROR_CODES",
     values: ERROR_CODES,
     schema: ErrorCodeSchema,
     expected: [
@@ -51,7 +50,7 @@ const VOCABULARIES = [
     ],
   },
   {
-    name: "COMMAND_REASON_CODES (§6.1)",
+    name: "COMMAND_REASON_CODES",
     values: COMMAND_REASON_CODES,
     schema: CommandReasonCodeSchema,
     expected: [
@@ -64,7 +63,7 @@ const VOCABULARIES = [
     ],
   },
   {
-    name: "SANDBOX_REASON_CODES (§6.1 [TL-10])",
+    name: "SANDBOX_REASON_CODES",
     values: SANDBOX_REASON_CODES,
     schema: SandboxReasonCodeSchema,
     expected: [
@@ -83,7 +82,7 @@ const VOCABULARIES = [
     ],
   },
   {
-    name: "SANDBOX_STATES (§8.5 + §8.3 transitional)",
+    name: "SANDBOX_STATES including transitional states",
     values: SANDBOX_STATES,
     schema: SandboxStateSchema,
     expected: [
@@ -101,7 +100,7 @@ const VOCABULARIES = [
     ],
   },
   {
-    name: "COMMAND_STATES (§9.3)",
+    name: "COMMAND_STATES",
     values: COMMAND_STATES,
     schema: CommandStateSchema,
     expected: [
@@ -116,25 +115,25 @@ const VOCABULARIES = [
     ],
   },
   {
-    name: "CANCEL_CAUSES (§9.3)",
+    name: "CANCEL_CAUSES",
     values: CANCEL_CAUSES,
     schema: CancelCauseSchema,
     expected: ["user", "timeout", "stop", "destroy"],
   },
   {
-    name: "OPERATION_STATES (§8.2)",
+    name: "OPERATION_STATES",
     values: OPERATION_STATES,
     schema: OperationStateSchema,
     expected: ["accepted", "running", "succeeded", "failed", "outcome-unknown"],
   },
   {
-    name: "CHECKPOINT_STATES (§8.1)",
+    name: "CHECKPOINT_STATES",
     values: CHECKPOINT_STATES,
     schema: CheckpointStateSchema,
     expected: ["staging", "committed", "failed", "deleted"],
   },
   {
-    name: "PERMISSIONS (§6 key rules)",
+    name: "PERMISSIONS",
     values: PERMISSIONS,
     schema: PermissionSchema,
     expected: [
@@ -150,7 +149,7 @@ const VOCABULARIES = [
 ] as const;
 
 describe.each(VOCABULARIES)("$name", ({ values, schema, expected }) => {
-  it("has exactly the spec's members, in spec order", () => {
+  it("has exactly the declared members in declaration order", () => {
     expect([...values]).toEqual(expected);
   });
 
@@ -174,7 +173,7 @@ describe.each(VOCABULARIES)("$name", ({ values, schema, expected }) => {
 });
 
 describe("derived subsets", () => {
-  it("terminal command states are the §9.3 five", () => {
+  it("defines five terminal command states", () => {
     expect([...TERMINAL_COMMAND_STATES]).toEqual([
       "succeeded",
       "failed",
@@ -184,7 +183,7 @@ describe("derived subsets", () => {
     ]);
   });
 
-  it("terminal operation states are the §8.2 three", () => {
+  it("defines three terminal operation states", () => {
     expect([...TERMINAL_OPERATION_STATES]).toEqual([
       "succeeded",
       "failed",
@@ -193,7 +192,7 @@ describe("derived subsets", () => {
   });
 });
 
-describe("PROTOCOL_VERSION (§6.3)", () => {
+describe("PROTOCOL_VERSION", () => {
   it("is 1", () => {
     expect(PROTOCOL_VERSION).toBe(1);
   });

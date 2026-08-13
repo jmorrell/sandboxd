@@ -1,13 +1,4 @@
-/**
- * The backend-neutral contract suite — authority subset. SPEC.md §8.6, §8.7,
- * §6 key rules; the shape of §16 acceptance steps 9 ("lost response ... replay
- * returns a *fresh equivalent* sturdy ref/handle") and 11 (fencing).
- *
- * §16 [TL-12] also requires that "backend IDs / provider machine IDs never act
- * as authorization" — asserted here by showing that authority lives entirely
- * in the journal's ref rows and the fencing generation, and survives a daemon
- * restart untouched.
- */
+/** Backend-neutral authority behavior for replay, restoration, fencing, and ownership. */
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -70,7 +61,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     expect((await restored.session.inspect()).sessionId).toBe(created.sessionId);
   });
 
-  it("a lost response replays into a fresh equivalent ref (§16 step 9)", async () => {
+  it("a lost response replays into a fresh equivalent ref", async () => {
     harness();
     h.faults.armDropResponse(operationKey(OWNER, "op-create"));
 
@@ -95,7 +86,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     ).toBe(2);
   });
 
-  it("a lost-response replay after a fence advance stays read-only (§8.7, §7)", async () => {
+  it("a lost-response replay after a fence advance stays read-only", async () => {
     harness();
     h.faults.armDropResponse(operationKey(OWNER, "op-create"));
     await expect(h.service.create(OWNER, createRequest("op-create"))).rejects.toBeInstanceOf(
@@ -107,8 +98,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
         ?.session_id ?? "";
     await advanceFence(h, sessionId);
 
-    // The caller retries the *same* operationId. §7: an id is never authority,
-    // so this must not re-grant the write capability the fence just ended.
+    // Retrying the same operation ID must not re-grant write authority removed by the fence.
     const replay = await h.service.create(OWNER, createRequest("op-create"));
     const restored = restore(replay.sessionRef);
     if (restored.kind !== "session") throw new Error("unreachable");
@@ -131,7 +121,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     expect((await restored.session.inspect()).sessionId).toBe(created.sessionId);
   });
 
-  it("destroy revokes every ref for the session (§8.6 [rev-1])", async () => {
+  it("destroy revokes every ref for the session", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const restored = restore(created.sessionRef);
@@ -172,7 +162,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     expect(await codeOf(() => restore(created.sessionRef))).toBe("invalid-reference");
   });
 
-  it("fence advance de-authorizes writes while keeping reads (§8.7)", async () => {
+  it("fence advance de-authorizes writes while keeping reads", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const before = restore(created.sessionRef);
@@ -185,13 +175,13 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     expect(await codeOf(before.session.stop("op-stop"))).toBe("fenced");
 
     // A freshly restored target from the same old ref behaves identically —
-    // §8.6: the ref still restores, attenuated to read-only.
+    // The ref still restores, attenuated to read-only.
     const after = restore(created.sessionRef);
     if (after.kind !== "session") throw new Error("unreachable");
     expect(await codeOf(after.session.inspect())).toBe("ok");
     expect(await codeOf(after.session.destroy({ operationId: "op-destroy" }))).toBe("fenced");
 
-    // Nothing was revoked (§8.7 [rev-1]).
+    // The refs remain valid for reads rather than being revoked.
     expect(
       h.journal.queryOne<{ n: number }>(
         `SELECT count(*) AS n FROM sturdy_refs WHERE revoked_at IS NOT NULL`,
@@ -215,8 +205,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     await advanceFence(h, created.sessionId);
     expect(await codeOf(restored.session.stop("op-stop"))).toBe("fenced");
 
-    // §8.3: "later calls from the old generation fail at admit, before any
-    // effect."
+    // Calls from an old generation fail during admission, before side effects.
     expect(await h.backend.probeMachine(machineName)).toBe("running");
     expect(
       h.journal.queryOne<{ n: number }>(
@@ -239,7 +228,7 @@ describe.each(CASES)("authority contract [%s]", (_name, fixture: BackendFixture)
     expect(await codeOf(restored.session.stop("op-stop"))).toBe("fenced");
   });
 
-  it("owner identity, not the backend machine id, is what authorizes (§16 [TL-12])", async () => {
+  it("owner identity, not the backend machine id, is what authorizes", async () => {
     harness();
     const created = await h.service.create(OWNER, createRequest("op-create"));
     const machineName =
