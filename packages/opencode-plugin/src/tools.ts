@@ -35,7 +35,11 @@ export function guestPath(value: string | undefined, label = "path"): string {
 }
 
 function contextFor(context: ToolContext, projectId: string): SandboxSessionContext {
-  return { projectId, sessionId: context.sessionID };
+  return {
+    projectId,
+    sessionId: context.sessionID,
+    worktree: context.worktree ?? context.directory,
+  };
 }
 
 function commandPath(value: string | undefined, label = "path"): string {

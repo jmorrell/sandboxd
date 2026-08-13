@@ -12,6 +12,12 @@ It also replaces OpenCode's standard `bash`, `read`, `write`, `edit`, `ls`,
 current OpenCode session and operate entirely inside its `/workspace`; they do
 not read or modify the host checkout.
 
+On first use, the plugin uploads the current OpenCode worktree into the new
+sandbox. It excludes `.git`, `.sandboxd`, `node_modules`, symbolic links, and
+special files. Materialization is retried while the workspace generation is
+zero, but an initialized workspace is never overwritten when the plugin
+reconnects.
+
 The session association lives only in bounded sandbox tags. A later plugin
 process discovers the same sandbox from those tags; there is no authoritative
 plugin-side JSON mapping. Stopped sandboxes resume on demand. Deleting an

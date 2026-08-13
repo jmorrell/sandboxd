@@ -96,7 +96,11 @@ export function createSandboxdCapabilitiesTool(
 }
 
 function sessionContext(context: ToolContext, projectId: string): SandboxSessionContext {
-  return { projectId, sessionId: context.sessionID };
+  return {
+    projectId,
+    sessionId: context.sessionID,
+    worktree: context.worktree ?? context.directory,
+  };
 }
 
 function commandOutputText(

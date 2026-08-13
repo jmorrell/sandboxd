@@ -1,6 +1,9 @@
 import type { ClientControl, ClientSession } from "@sandboxd/client";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SandboxInfo, SandboxSummary } from "@sandboxd/protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import type { SandboxdPluginDependencies, SandboxdPluginConnection } from "../src/plugin.js";
 import {
@@ -13,9 +16,14 @@ import {
   type SandboxSessionContext,
 } from "../src/session-manager.js";
 
-const context: SandboxSessionContext = { projectId: "project-test", sessionId: "session-test" };
+const WORKTREE = mkdtempSync(join(tmpdir(), "sandboxd-opencode-manager-"));
+mkdirSync(WORKTREE, { recursive: true });
+writeFileSync(`${WORKTREE}/README.md`, "test\n");
+const context: SandboxSessionContext = { projectId: "project-test", sessionId: "session-test", worktree: WORKTREE };
 
-function info(state: SandboxInfo["state"] = "ready"): SandboxInfo {
+afterAll(() => rmSync(WORKTREE, { recursive: true, force: true }));
+
+function info(state: SandboxInfo["state"] = "ready", workspaceGeneration = 1): SandboxInfo {
   return {
     sessionId: "sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa",
     displayName: "calm-shell-abcd",
@@ -24,7 +32,7 @@ function info(state: SandboxInfo["state"] = "ready"): SandboxInfo {
     exposedPorts: [],
     createdAt: 1,
     expiresAt: 2,
-    workspaceGeneration: 0,
+    workspaceGeneration,
   };
 }
 
@@ -44,9 +52,10 @@ function summary(state: SandboxSummary["state"] = "ready"): SandboxSummary {
 function fixture(options: {
   matches?: SandboxSummary[];
   state?: SandboxInfo["state"];
+  workspaceGeneration?: number;
 } = {}) {
   const session: ClientSession = {
-    inspect: vi.fn(async () => info(options.state)),
+    inspect: vi.fn(async () => info(options.state, options.workspaceGeneration)),
     updateMetadata: vi.fn(),
     startCommand: vi.fn(),
     listCommands: vi.fn(),
@@ -63,9 +72,9 @@ function fixture(options: {
     exposedPort: vi.fn(),
   };
   const control: ClientControl = {
-    create: vi.fn(async () => ({ session, sessionRef: "sr_ref", info: info("ready") })),
+    create: vi.fn(async () => ({ session, sessionRef: "sr_ref", info: info("ready", 0) })),
     listSandboxes: vi.fn(async () => options.matches ?? []),
-    open: vi.fn(async () => ({ session, info: info(options.state) })),
+    open: vi.fn(async () => ({ session, info: info(options.state, options.workspaceGeneration) })),
     restore: vi.fn(),
     capabilities: vi.fn(),
   };
@@ -102,6 +111,13 @@ describe("SandboxdSessionManager", () => {
         [SANDBOXD_SESSION_TAG]: "session-test",
       },
     }));
+    expect(f.session.putWorkspace).toHaveBeenCalledWith(expect.objectContaining({
+      operationId: expect.stringContaining("opencode.workspace."),
+      archiveSha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      compressedSizeBytes: expect.any(Number),
+      expandedSizeBytes: 5,
+      gzip: true,
+    }), expect.any(ReadableStream));
   });
 
   it("reopens and starts a retained sandbox on every use", async () => {
@@ -112,8 +128,16 @@ describe("SandboxdSessionManager", () => {
     await manager.get(context);
 
     expect(f.control.create).not.toHaveBeenCalled();
+    expect(f.session.putWorkspace).not.toHaveBeenCalled();
     expect(f.control.open).toHaveBeenCalledTimes(2);
     expect(f.session.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries materialization for an existing empty generation", async () => {
+    const f = fixture({ matches: [summary()], workspaceGeneration: 0 });
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+    await manager.get(context);
+    expect(f.session.putWorkspace).toHaveBeenCalledOnce();
   });
 
   it("discovers an existing sandbox after manager restart from tags alone", async () => {

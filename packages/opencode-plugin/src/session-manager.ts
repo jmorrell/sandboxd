@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 
 import type {
   ClientControl,
@@ -16,6 +17,7 @@ import type {
   SandboxdPluginConnection,
   SandboxdPluginDependencies,
 } from "./plugin.js";
+import { buildWorkspaceArchive } from "./workspace-archive.js";
 
 export const SANDBOXD_MANAGED_BY_TAG = "managed-by";
 export const SANDBOXD_PROJECT_TAG = "opencode.project-id";
@@ -32,6 +34,7 @@ export interface ManagedSandbox {
 export interface SandboxSessionContext {
   readonly projectId: string;
   readonly sessionId: string;
+  readonly worktree?: string;
 }
 
 /**
@@ -111,19 +114,49 @@ export class SandboxdSessionManager {
     if (summary !== undefined && summary.state !== "destroyed") {
       const opened = await control.open(summary.sessionId);
       const info = await this.#startIfStopped(opened, context);
+      if (info.workspaceGeneration === 0) {
+        await this.#materialize(opened.session, context);
+        return { session: opened.session, info: { ...info, workspaceGeneration: 1 }, summary, tags };
+      }
       return { session: opened.session, info, summary, tags };
     }
     if (summary !== undefined) {
       throw new Error(`sandboxd sandbox ${summary.sessionId} has already been destroyed`);
     }
 
+    // Build before admission so an unreadable/non-directory worktree does not
+    // consume a sandbox. Existing generation-0 sandboxes are retried below.
+    const archive = this.#buildArchive(context);
     const created = await control.create({
       operationId: operationId("create", context),
       description: descriptionFor(context),
       tags,
       ttlSeconds: 30 * 24 * 60 * 60,
     });
-    return { session: created.session, info: created.info, tags };
+    await this.#materialize(created.session, context, archive);
+    return { session: created.session, info: { ...created.info, workspaceGeneration: 1 }, tags };
+  }
+
+  #buildArchive(context: SandboxSessionContext) {
+    if (context.worktree === undefined || context.worktree.length === 0 || !statSync(context.worktree).isDirectory()) {
+      throw new Error("OpenCode project worktree is unavailable for sandbox materialization");
+    }
+    return buildWorkspaceArchive(context.worktree);
+  }
+
+  async #materialize(session: ClientSession, context: SandboxSessionContext, archive = this.#buildArchive(context)): Promise<void> {
+    await session.putWorkspace({
+      operationId: operationId("workspace", context),
+      archiveSha256: archive.archiveSha256,
+      compressedSizeBytes: archive.compressedSizeBytes,
+      expandedSizeBytes: archive.expandedSizeBytes,
+      gzip: true,
+    }, new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(archive.archive);
+        controller.close();
+      },
+    }));
   }
 
   async #startIfStopped(
@@ -170,7 +203,7 @@ export function descriptionFor(context: SandboxSessionContext): string {
 }
 
 export function operationId(
-  kind: "create" | "start" | "destroy" | "command",
+  kind: "create" | "start" | "destroy" | "command" | "workspace",
   context: SandboxSessionContext,
 ): string {
   const digest = createHash("sha256")
