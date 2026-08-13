@@ -1,0 +1,159 @@
+import type { ClientControl, ClientSession } from "@sandboxd/client";
+import type { SandboxInfo, SandboxSummary } from "@sandboxd/protocol";
+import { describe, expect, it, vi } from "vitest";
+
+import type { SandboxdPluginDependencies, SandboxdPluginConnection } from "../src/plugin.js";
+import {
+  SANDBOXD_MANAGED_BY,
+  SANDBOXD_MANAGED_BY_TAG,
+  SANDBOXD_PROJECT_TAG,
+  SANDBOXD_SESSION_TAG,
+  SandboxdSessionManager,
+  tagsFor,
+  type SandboxSessionContext,
+} from "../src/session-manager.js";
+
+const context: SandboxSessionContext = { projectId: "project-test", sessionId: "session-test" };
+
+function info(state: SandboxInfo["state"] = "ready"): SandboxInfo {
+  return {
+    sessionId: "sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    displayName: "calm-shell-abcd",
+    state,
+    resources: { configured: { cpus: 1, memoryMb: 512, storageGb: 1 } },
+    exposedPorts: [],
+    createdAt: 1,
+    expiresAt: 2,
+    workspaceGeneration: 0,
+  };
+}
+
+function summary(state: SandboxSummary["state"] = "ready"): SandboxSummary {
+  return {
+    sessionId: "sbx_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    displayName: "calm-shell-abcd",
+    description: "OpenCode sandbox",
+    tags: tagsFor(context),
+    state,
+    createdAt: 1,
+    updatedAt: 1,
+    lastActivityAt: 1,
+  };
+}
+
+function fixture(options: {
+  matches?: SandboxSummary[];
+  state?: SandboxInfo["state"];
+} = {}) {
+  const session: ClientSession = {
+    inspect: vi.fn(async () => info(options.state)),
+    updateMetadata: vi.fn(),
+    startCommand: vi.fn(),
+    listCommands: vi.fn(),
+    stop: vi.fn(),
+    start: vi.fn(async () => info("ready")),
+    destroy: vi.fn(async () => ({ finalCheckpoint: { skipped: "discarded" as const } })),
+    command: vi.fn(),
+    putWorkspace: vi.fn(),
+    getWorkspace: vi.fn(),
+    checkpointWorkspace: vi.fn(),
+    restoreWorkspaceCheckpoint: vi.fn(),
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+    exposedPort: vi.fn(),
+  };
+  const control: ClientControl = {
+    create: vi.fn(async () => ({ session, sessionRef: "sr_ref", info: info("ready") })),
+    listSandboxes: vi.fn(async () => options.matches ?? []),
+    open: vi.fn(async () => ({ session, info: info(options.state) })),
+    restore: vi.fn(),
+    capabilities: vi.fn(),
+  };
+  const close = vi.fn();
+  const connection: SandboxdPluginConnection = {
+    authenticate: vi.fn(async () => control),
+    capabilities: vi.fn(),
+    close,
+  };
+  const dependencies: SandboxdPluginDependencies = {
+    env: { SANDBOXD_GRANT: "grant" },
+    connect: vi.fn(() => connection),
+    readGrant: vi.fn(() => "grant"),
+    defaultSocketPath: vi.fn(() => "/tmp/sandboxd.sock"),
+  };
+  return { control, session, connection, dependencies };
+}
+
+describe("SandboxdSessionManager", () => {
+  it("uses the three durable tags and single-flights provisioning", async () => {
+    const f = fixture();
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+    const [first, second] = await Promise.all([manager.get(context), manager.get(context)]);
+
+    expect(first.info.sessionId).toBe(second.info.sessionId);
+    expect(f.control.listSandboxes).toHaveBeenCalledOnce();
+    expect(f.control.create).toHaveBeenCalledOnce();
+    expect(f.control.create).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining("session-test"),
+      ttlSeconds: 30 * 24 * 60 * 60,
+      tags: {
+        [SANDBOXD_MANAGED_BY_TAG]: SANDBOXD_MANAGED_BY,
+        [SANDBOXD_PROJECT_TAG]: "project-test",
+        [SANDBOXD_SESSION_TAG]: "session-test",
+      },
+    }));
+  });
+
+  it("reopens and starts a retained sandbox on every use", async () => {
+    const f = fixture({ matches: [summary("stopped")], state: "stopped" });
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+
+    await manager.get(context);
+    await manager.get(context);
+
+    expect(f.control.create).not.toHaveBeenCalled();
+    expect(f.control.open).toHaveBeenCalledTimes(2);
+    expect(f.session.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("discovers an existing sandbox after manager restart from tags alone", async () => {
+    const f = fixture({ matches: [summary()] });
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+
+    await manager.get(context);
+
+    expect(f.control.listSandboxes).toHaveBeenCalledWith({ tags: tagsFor(context) });
+    expect(f.control.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects duplicate tag matches rather than sharing an ambiguous tree", async () => {
+    const f = fixture({ matches: [summary(), summary()] });
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+
+    await expect(manager.get(context)).rejects.toThrow("multiple sandboxes");
+    expect(f.control.open).not.toHaveBeenCalled();
+    expect(f.control.create).not.toHaveBeenCalled();
+  });
+
+  it("destroys the matching sandbox with final-checkpoint behavior", async () => {
+    const f = fixture({ matches: [summary()] });
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+
+    await expect(manager.destroy(context)).resolves.toBe(true);
+
+    expect(f.session.destroy).toHaveBeenCalledWith(expect.objectContaining({
+      discardWorkspace: false,
+    }));
+  });
+
+  it("closes the transport without stopping or destroying anything", async () => {
+    const f = fixture();
+    const manager = new SandboxdSessionManager(f.dependencies, f.connection);
+
+    manager.close();
+    manager.close();
+
+    expect(f.connection.close).toHaveBeenCalledOnce();
+    await expect(manager.get(context)).rejects.toThrow("disposed");
+  });
+});

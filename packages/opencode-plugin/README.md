@@ -1,10 +1,20 @@
 # sandboxd OpenCode plugin
 
-This package is an early integration surface between OpenCode and a running
-`sandboxd` daemon. It currently registers one uniquely named diagnostic tool,
-`sandboxd_capabilities`. The tool connects to the daemon, authenticates with
-the local development grant, and returns the daemon's capability document.
-It does not replace any OpenCode built-in tools.
+This package is the OpenCode integration for a running `sandboxd` daemon. It
+currently registers two uniquely named tools:
+
+- `sandboxd_capabilities` reports the daemon's capability document.
+- `sandboxd_run` provisions one independent sandbox per OpenCode session and
+  runs a shell command from `/workspace`.
+
+The session association lives only in bounded sandbox tags. A later plugin
+process discovers the same sandbox from those tags; there is no authoritative
+plugin-side JSON mapping. Stopped sandboxes resume on demand. Deleting an
+OpenCode session destroys its matching sandbox through the normal final
+checkpoint path, while merely exiting OpenCode leaves it retained.
+
+This incremental version intentionally does not replace OpenCode's built-in
+shell or filesystem tools yet.
 
 ## Load the TypeScript entry locally
 

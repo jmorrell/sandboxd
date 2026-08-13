@@ -6,10 +6,23 @@ import {
   readGrant,
   type ClientControl,
 } from "@sandboxd/client";
-import type { BackendCapabilities } from "@sandboxd/protocol";
+import type { BackendCapabilities, CommandInfo, CommandOutput, ExecRequest } from "@sandboxd/protocol";
+
+import {
+  commandOperationId,
+  SandboxdSessionManager,
+  type SandboxSessionContext,
+} from "./session-manager.js";
 
 export const SANDBOXD_CAPABILITIES_TOOL = "sandboxd_capabilities";
+export const SANDBOXD_RUN_TOOL = "sandboxd_run";
 export const SANDBOXD_URL_ENV_VAR = "SANDBOXD_URL";
+
+type SandboxdCommandMetadata = {
+  state: CommandInfo["state"];
+  exitCode?: number;
+  retention: CommandOutput["retention"];
+};
 
 export interface SandboxdPluginConnection {
   authenticate(grant: string): Promise<ClientControl>;
@@ -72,14 +85,102 @@ export function createSandboxdCapabilitiesTool(
   });
 }
 
+function sessionContext(context: ToolContext, projectId: string): SandboxSessionContext {
+  return { projectId, sessionId: context.sessionID };
+}
+
+function commandOutputText(
+  output: { stdout: string; stderr: string },
+  info: { state: string; exitCode?: number | undefined },
+): string {
+  const status = info.exitCode === undefined
+    ? `state: ${info.state}`
+    : `state: ${info.state}, exit code: ${info.exitCode}`;
+  const body = output.stderr.length === 0
+    ? output.stdout
+    : output.stdout.length === 0
+      ? output.stderr
+      : `${output.stdout}\n${output.stderr}`;
+  return `[${status}]\n${body}`;
+}
+
+export function createSandboxdRunTool(
+  manager: SandboxdSessionManager,
+  projectId: string,
+) {
+  return tool({
+    description:
+      "Run a shell command inside this OpenCode session's sandbox. The command runs as /bin/sh -lc from /workspace.",
+    args: {
+      command: tool.schema.string().min(1).max(128 * 1024),
+      timeoutSeconds: tool.schema.number().int().min(1).max(1800).optional(),
+    },
+    async execute(args, context: ToolContext) {
+      const managed = await manager.get(sessionContext(context, projectId));
+      context.metadata({
+        title: "sandboxd command",
+        metadata: { sandboxId: managed.info.sessionId },
+      });
+      const operationId = commandOperationId(sessionContext(context, projectId));
+      const request: ExecRequest = {
+        operationId,
+        argv: ["/bin/sh", "-lc", args.command],
+        cwd: "/workspace",
+      };
+      if (args.timeoutSeconds !== undefined) request.timeoutSeconds = args.timeoutSeconds;
+      const started = await managed.session.startCommand(request);
+      const onAbort = () => {
+        void started.command.cancel(commandOperationId(sessionContext(context, projectId))).catch(() => undefined);
+      };
+      context.abort.addEventListener("abort", onAbort, { once: true });
+      if (context.abort.aborted) onAbort();
+      let info: CommandInfo;
+      let output: CommandOutput;
+      try {
+        info = await started.command.wait();
+        output = await started.command.readOutput({ maxBytes: 1024 * 1024 });
+      } finally {
+        context.abort.removeEventListener("abort", onAbort);
+      }
+      const metadata: SandboxdCommandMetadata = {
+        state: info.state,
+        retention: output.retention,
+      };
+      if (info.exitCode !== undefined) metadata.exitCode = info.exitCode;
+      return {
+        title: `sandboxd command ${info.state}`,
+        output: commandOutputText(output, info),
+        metadata,
+      };
+    },
+  });
+}
+
+export interface SandboxdOpenCodePluginOptions {
+  readonly projectId: string;
+}
+
 export function createSandboxdPlugin(
   dependencies: SandboxdPluginDependencies = defaultDependencies,
 ): Plugin {
-  return async () => ({
-    tool: {
-      [SANDBOXD_CAPABILITIES_TOOL]: createSandboxdCapabilitiesTool(dependencies),
-    },
-  });
+  return async (input) => {
+    const connection = dependencies.connect(connectionOptions(dependencies));
+    const manager = new SandboxdSessionManager(dependencies, connection);
+    const projectId = input.project.id;
+    return {
+      tool: {
+        [SANDBOXD_CAPABILITIES_TOOL]: createSandboxdCapabilitiesTool(dependencies),
+        [SANDBOXD_RUN_TOOL]: createSandboxdRunTool(manager, projectId),
+      },
+      event: async ({ event }) => {
+        if (event.type !== "session.deleted") return;
+        await manager.destroy({ projectId, sessionId: event.properties.info.id });
+      },
+      // The OpenCode process is not the owner of sandbox lifetime. In
+      // particular, process exit must not stop or destroy a retained sandbox.
+      dispose: async () => manager.close(),
+    };
+  };
 }
 
 const sandboxdPlugin = createSandboxdPlugin();
