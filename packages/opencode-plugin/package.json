@@ -1,0 +1,17 @@
+{
+  "name": "@sandboxd/opencode-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "1.18.18",
+    "@sandboxd/client": "*",
+    "@sandboxd/protocol": "*"
+  }
+}
