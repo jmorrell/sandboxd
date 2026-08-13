@@ -228,6 +228,17 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
           ON sandboxes (last_activity_at);
     `);
   },
+  (db) => {
+    // Sandboxes created with the former four-hour default should receive the
+    // new retention policy on upgrade. Explicitly shorter or longer TTLs are
+    // preserved because they represent a caller choice.
+    db.exec(`
+      UPDATE sandboxes
+         SET ttl_seconds = 2592000,
+             expires_at = last_activity_at + 2592000000
+       WHERE state != 'destroyed' AND ttl_seconds = 14400;
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

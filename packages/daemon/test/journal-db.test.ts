@@ -168,6 +168,31 @@ describe("forward-only migrations using PRAGMA user_version", () => {
     ).toBe(1);
   });
 
+  it("extends the former default TTL without changing an explicit TTL", () => {
+    const root = tempRoot();
+    const first = Journal.open({ stateRoot: root });
+    const insert = `INSERT INTO sandboxes (
+      session_id, display_name, machine_name, owner_id, state,
+      fencing_generation, workspace_generation, cpus, memory_mb, storage_gb,
+      preview_host_port, preview_guest_port, ttl_seconds, created_at, expires_at,
+      destroyed_at, last_error_code, description, repository, tags_json,
+      updated_at, last_activity_at
+    ) VALUES (?, ?, ?, 'owner', 'stopped', 1, 0, 1, 1024, 4,
+              NULL, NULL, ?, 1000, ?, NULL, NULL, '', NULL, '{}', 1000, 1000)`;
+    first.run(insert, "old-default", "old-default-name", "old-default-machine", 14_400, 14_401_000);
+    first.run(insert, "explicit", "explicit-name", "explicit-machine", 3_600, 3_601_000);
+    first.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1}`);
+    first.close();
+
+    const migrated = openAt(root);
+    expect(migrated.queryOne<{ ttl_seconds: number; expires_at: number }>(
+      `SELECT ttl_seconds, expires_at FROM sandboxes WHERE session_id = 'old-default'`,
+    )).toEqual({ ttl_seconds: 2_592_000, expires_at: 2_592_001_000 });
+    expect(migrated.queryOne<{ ttl_seconds: number; expires_at: number }>(
+      `SELECT ttl_seconds, expires_at FROM sandboxes WHERE session_id = 'explicit'`,
+    )).toEqual({ ttl_seconds: 3_600, expires_at: 3_601_000 });
+  });
+
   it("refuses a journal written by a newer schema", () => {
     const root = tempRoot();
     const first = Journal.open({ stateRoot: root });
