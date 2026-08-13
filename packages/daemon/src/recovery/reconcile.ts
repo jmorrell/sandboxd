@@ -1,38 +1,9 @@
+
 /**
- * Startup reconciliation. SPEC.md §8.4, in the order the spec gives.
- *
- * "Startup reconciliation runs these ordered passes; every repair updates
- * resource and operation rows in one transaction:
- *  1. **Integrity** ...
- *  2. **Commands** ...
- *  3. **Transitional sandboxes** (probe the backend before deciding) ...
- *  4. **Expiry before reconnect** [R2-9] ...
- *  5. **Reconnect** ...
- *  6. **GC** ..."
- *
- * The reconciler runs before any RPC listener exists, so it takes no session
- * mutex: nothing else can be touching the journal. Its dependencies are all
- * constructor-injected (§5) so the acceptance suite can drive the `Clock` and
- * the `FaultInjector` and observe the backend through the inspection hooks.
- *
- * ## Judgment calls (flagged)
- *
- * - **`cancel_requested` → terminal state.** §8.4 pass 2 says "the terminal
- *   state their recorded `cancel_cause` requested (`canceled` or `timeout`)",
- *   which covers `user` and `timeout` but not `stop`/`destroy`. The mapping is
- *   shared with the runtime (`CANCEL_TERMINAL` in `commands/service.ts`) so a
- *   recovered command and a settled one cannot disagree:
- *   `user`/`destroy`→`canceled`, `timeout`→`timeout`, and `stop`→`interrupted`
- *   with `guest-stop`, which §9.4 states outright ("commands whose streams end
- *   without exit events become `interrupted` (`guest-stop`)").
- * - **The held operation for `starting`/`stopping`.** §8.4 states the
- *   operation outcome only for pass 2 and for `importing`/`checkpointing`. For
- *   the others this module records the outcome the *probe proves*: a `starting`
- *   row that probes stopped never started, so its operation is `failed`, not
- *   `outcome-unknown`; a `stopping` row that reaches `stopped` is `succeeded`.
- * - **Workspace symlink repair** (§8.4 pass 3, §10.1) is a guest-side
- *   operation. Recovery reconnects a stopped machine when necessary, restores
- *   the journaled generation, and returns it to the stopped state.
+ * Startup reconciliation and idempotent retention cleanup. Before RPC becomes
+ * reachable it checks durable files, terminalizes interrupted commands,
+ * repairs transitional resources, expires overdue sandboxes, reconnects live
+ * machines and garbage-collects retained artifacts.
  */
 
 import { createHash } from "node:crypto";
@@ -168,7 +139,6 @@ interface CommandRow {
   readonly started_at: number | null;
 }
 
-/** §8.4 pass 2's cause → terminal state / reason mapping. See the header note. */
 const CANCEL_CAUSE_TERMINAL: Readonly<
   Record<string, { state: CommandState; reason: CommandReasonCode }>
 > = Object.freeze({
@@ -178,7 +148,6 @@ const CANCEL_CAUSE_TERMINAL: Readonly<
   stop: { state: "interrupted", reason: "guest-stop" },
 });
 
-/** §8.1 gives `command_output` one `data BLOB`; terminal payloads are JSON. */
 function terminalEventPayload(reasonCode: CommandReasonCode): Uint8Array {
   return Buffer.from(JSON.stringify({ reasonCode }), "utf8");
 }
@@ -308,16 +277,12 @@ export class Reconciler {
     });
   }
 
-  /** Run only the idempotent §13 GC pass during normal daemon operation. */
   async garbageCollect(): Promise<ReconcileReport["gc"]> {
     const report = emptyReport();
     await this.#passGc(report);
     return report.gc;
   }
 
-  // ----------------------------------------------------------------------
-  // Pass 1 — Integrity (§8.4)
-  // ----------------------------------------------------------------------
 
   #passIntegrity(report: ReconcileReport): void {
     // "journal readable"
@@ -389,7 +354,6 @@ export class Reconciler {
     return digest === row.content_digest;
   }
 
-  /** Temporaries with no `staging` row at all (§8.4 pass 1 "orphans"). */
   #sweepOrphanTempFiles(stateRoot: string): number {
     const root = checkpointsRoot(stateRoot);
     if (!existsSync(root)) return 0;
@@ -412,9 +376,6 @@ export class Reconciler {
     return deleted;
   }
 
-  // ----------------------------------------------------------------------
-  // Pass 2 — Commands (§8.4)
-  // ----------------------------------------------------------------------
 
   #passCommands(report: ReconcileReport): void {
     const rows = this.#journal.queryAll<CommandRow>(
@@ -428,14 +389,10 @@ export class Reconciler {
         row.state === "cancel_requested" && row.cancel_cause !== null
           ? CANCEL_CAUSE_TERMINAL[row.cancel_cause]
           : undefined;
-      // §8.4: "`accepted`/`running` commands → terminal `interrupted` with
-      // `reason_code = "daemon-restart"` (F1/F2 make survival impossible)".
       const terminal: { state: CommandState; reason: CommandReasonCode } = mapped ?? {
         state: "interrupted",
         reason: "daemon-restart",
       };
-      // §9.3: "The `exec` *operation* succeeds when durable identity + launch
-      // are committed" — `started_at` is set by the §9.2 handshake.
       const launchWasDurable = row.started_at !== null;
       const now = this.#clock.now();
 
@@ -446,8 +403,6 @@ export class Reconciler {
             WHERE command_id = ?`,
         ).run(terminal.state, terminal.reason, now, row.command_id);
 
-        // "Both insert the terminal `error` event row at `next_sequence` in the
-        // same transaction (§9.3) [R2-8]".
         db.prepare(
           `INSERT INTO command_output (command_id, sequence, kind, data, created_at)
                 VALUES (?, ?, 'error', ?, ?)`,
@@ -501,9 +456,6 @@ export class Reconciler {
     }
   }
 
-  // ----------------------------------------------------------------------
-  // Pass 3 — Transitional sandboxes (§8.4)
-  // ----------------------------------------------------------------------
 
   async #passTransitional(report: ReconcileReport): Promise<void> {
     const placeholders = TRANSITIONAL_SANDBOX_STATES.map(() => "?").join(", ");
@@ -536,14 +488,6 @@ export class Reconciler {
     }
   }
 
-  /**
-   * §8.4: "`creating`: `Machine.connect(machine_name)`; if it exists and the
-   * journal row is complete → `ready`; otherwise delete any discovered
-   * machine, release the port, mark `failed`. Never leak a machine."
-   *
-   * `probeMachine` is used instead of `connect` because connecting would boot
-   * a guest we may be about to delete (§3 F1); pass 5 does the reconnect.
-   */
   async #repairCreating(row: SandboxRow, report: ReconcileReport): Promise<void> {
     const probe = await this.#safeProbe(row.machine_name);
     const complete =
@@ -566,7 +510,6 @@ export class Reconciler {
     report.transitional.createFailed += 1;
   }
 
-  /** §8.4: "`starting` → probe: running → `ready`; else remain `stopped`." */
   async #repairStarting(row: SandboxRow, report: ReconcileReport): Promise<void> {
     const probe = await this.#safeProbe(row.machine_name);
     if (probe === "running") {
@@ -578,7 +521,6 @@ export class Reconciler {
     report.transitional.startAbandoned += 1;
   }
 
-  /** §8.4: "`stopping` → probe: stopped → `stopped`; running → retry stop." */
   async #repairStopping(row: SandboxRow, report: ReconcileReport): Promise<void> {
     let probe = await this.#safeProbe(row.machine_name);
     if (probe === "running") {
@@ -595,18 +537,10 @@ export class Reconciler {
       report.transitional.stopped += 1;
       return;
     }
-    // §9.4: a stop that cannot complete leaves the sandbox truthfully `ready`.
     this.#repairTx(row, "ready", "failed", { probe });
     report.transitional.stopAbandoned += 1;
   }
 
-  /**
-   * §8.4: "`importing`/`checkpointing` → operation `outcome-unknown`; the
-   * sandbox returns to its base state (`ready` or `stopped`); the
-   * `/workspace` symlink is re-pointed (idempotent rename) at the journal's
-   * `workspace_generation` before any unreferenced generation directory is
-   * deleted [R2-1, R2-3]."
-   */
   async #repairTransfer(row: SandboxRow, report: ReconcileReport): Promise<void> {
     const probe = await this.#safeProbe(row.machine_name);
     let repairFailed = false;
@@ -634,11 +568,9 @@ export class Reconciler {
     report.transitional.transfersUnknown += 1;
   }
 
-  /** §8.4: "`destroying` → re-run destroy (idempotent)." */
   async #repairDestroying(row: SandboxRow, report: ReconcileReport): Promise<void> {
     const deleted = await this.#deleteMachineBounded(row.machine_name);
     if (!deleted) {
-      // §8.5 [rev-2]: the row stays parked; the next restart tries again.
       report.transitional.destroyParked += 1;
       return;
     }
@@ -649,7 +581,6 @@ export class Reconciler {
             SET state = 'destroyed', destroyed_at = ?, preview_host_port = NULL
           WHERE session_id = ?`,
       ).run(now, row.session_id);
-      // §8.6 [rev-1]: refs are fully invalidated once the sandbox is destroyed.
       revokeSessionRefs(db, row.session_id, now);
       this.#resolveHoldingOperations(db, row, "succeeded", now);
       appendEvent(db, {
@@ -723,9 +654,6 @@ export class Reconciler {
     ).run(outcome, resultJson, now, row.session_id, ...kinds);
   }
 
-  // ----------------------------------------------------------------------
-  // Pass 4 — Expiry before reconnect (§8.4 [R2-9])
-  // ----------------------------------------------------------------------
 
   /**
    * "overdue `ready`/`stopped` rows go to `expired → destroying` without
@@ -757,7 +685,6 @@ export class Reconciler {
         );
       });
 
-      // §8.5: expiry is best-effort — it never fails a startup.
       const deleted = await this.#deleteMachineBounded(row.machine_name);
       const finished = this.#clock.now();
       this.#journal.withTx((db) => {
@@ -787,9 +714,6 @@ export class Reconciler {
     }
   }
 
-  // ----------------------------------------------------------------------
-  // Pass 5 — Reconnect (§8.4)
-  // ----------------------------------------------------------------------
 
   /**
    * "Reconnect remaining `ready` rows via `Machine.connect`; failure →
@@ -828,9 +752,6 @@ export class Reconciler {
     }
   }
 
-  // ----------------------------------------------------------------------
-  // Pass 6 — GC (§8.4, §13)
-  // ----------------------------------------------------------------------
 
   async #passGc(report: ReconcileReport): Promise<void> {
     // "release ports of terminal rows"
@@ -909,7 +830,6 @@ export class Reconciler {
       return changes;
     });
 
-    // "prune spools/checkpoints/journal tombstones per §13"
     await this.#pruneCheckpoints(report);
     this.#pruneDestroyedSandboxes(report);
 
@@ -925,7 +845,6 @@ export class Reconciler {
     recordRetention("command-output", report.gc.commandsPruned, report.gc.spoolBytesPruned);
   }
 
-  /** §13: checkpoints kept `retentionDays`, then mark → unlink → finalize. */
   async #pruneCheckpoints(report: ReconcileReport): Promise<void> {
     const now = this.#clock.now();
     const stateRoot = this.#journal.stateRoot;
@@ -972,12 +891,6 @@ export class Reconciler {
     }
   }
 
-  /**
-   * §13: "command spools and journal rows tombstoned and deleted after
-   * `retentionDays` (default 7)". A destroyed sandbox past retention takes its
-   * commands (and, through the ON DELETE CASCADE, its spool), checkpoints,
-   * refs and events with it.
-   */
   #pruneDestroyedSandboxes(report: ReconcileReport): void {
     const cutoff = this.#clock.now() - this.#config.retentionDays * DAY_MS;
     const rows = this.#journal.queryAll<{ session_id: string }>(
@@ -1038,8 +951,8 @@ export class Reconciler {
     } catch {
       // An unreachable backend is indistinguishable from a missing machine for
       // repair purposes, but treating it as `missing` would delete a live
-      // machine's journal row. Report `stopped`: conservative, and pass 5/6
-      // will retry.
+      // machine's journal row. Report `stopped` conservatively so reconnect
+      // and garbage collection can retry later in this run.
       return "stopped";
     }
   }
@@ -1048,7 +961,6 @@ export class Reconciler {
     return this.#deleteMachineBounded(machineName);
   }
 
-  /** §8.5's 30 s bound, on the injectable clock. A late return is ignored. */
   async #deleteMachineBounded(machineName: string): Promise<boolean> {
     try {
       await withDeadline(
@@ -1098,7 +1010,6 @@ function recoveryAttributes(report: ReconcileReport) {
   };
 }
 
-/** Run all six §8.4 passes once. */
 export function reconcile(deps: ReconcileDeps): Promise<ReconcileReport> {
   return new Reconciler(deps).run();
 }

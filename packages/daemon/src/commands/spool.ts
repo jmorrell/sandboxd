@@ -1,5 +1,5 @@
 /**
- * Durable sequenced command output. SPEC.md §9.5 [R2-6, R2-7], §9.6, §8.1.
+ * Durable sequenced command output.
  *
  * "The spool writer allocates `sequence`, inserts `command_output`, and
  * updates `spool_bytes`/`next_sequence` in one transaction; publication to
@@ -19,10 +19,10 @@
  * can express it. Nothing here depends on a lock object; it depends on there
  * being no suspension point, which the code makes explicit.
  *
- * ## Sequencing (§3 F5)
+ * ## Sequencing
  *
  * "`execStream` events are `{kind, data}` with no sequence numbers." The
- * daemon assigns them: contiguous, starting at 1 (§6), allocated from
+ * daemon assigns contiguous sequence numbers starting at 1, allocated from
  * `commands.next_sequence` inside the same transaction that inserts the rows,
  * so a crash can never leave a gap or reuse a number.
  */
@@ -37,29 +37,29 @@ import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
 
 // --------------------------------------------------------------------------
-// Bounds (§9.5, §9.6)
+// Bounds
 // --------------------------------------------------------------------------
 
-/** §9.5: "Batching: flush <= 50 ms or 64 KiB." */
+/** Flush buffered output within 50 ms or when it reaches 64 KiB. */
 export const FLUSH_INTERVAL_MS = 50;
 export const FLUSH_BYTES = 64 * KIB;
 
-/** §9.5: "Spool cap 8 MiB/command". */
+/** Maximum retained spool per command. */
 export const COMMAND_SPOOL_CAP_BYTES = 8 * MIB;
 
-/** §9.6: "<= 64 MiB total retained spool" per sandbox. */
+/** Maximum retained spool per sandbox. */
 export const SESSION_SPOOL_CAP_BYTES = 64 * MIB;
 
-/** §9.6: "Global: <= 256 MiB spool". */
+/** Maximum retained spool for the daemon. */
 export const GLOBAL_SPOOL_CAP_BYTES = 256 * MIB;
 
-/** §9.5: "per-subscriber bounded queues (1 MiB)". */
+/** Maximum queued live output per subscriber. */
 export const SUBSCRIBER_QUEUE_BYTES = 1 * MIB;
 
-/** §9.6: "<= 16 event subscribers" per sandbox. */
+/** Maximum concurrent event subscribers per sandbox. */
 export const MAX_SUBSCRIBERS_PER_SESSION = 16;
 
-/** §8.1: "output replay reads in short paginated transactions (<= 256 rows each)". */
+/** Maximum rows read by each short replay query. */
 export const REPLAY_PAGE_ROWS = 256;
 
 // --------------------------------------------------------------------------
@@ -67,11 +67,11 @@ export const REPLAY_PAGE_ROWS = 256;
 // --------------------------------------------------------------------------
 
 /**
- * §8.1 gives `command_output` a single `data BLOB`, while §6 defines `exit`
- * and `error` events as carrying `exitCode` / `reasonCode`. Terminal rows
+ * `command_output` stores a single `data` blob, while terminal events carry an
+ * `exitCode` or `reasonCode`. Terminal rows
  * therefore encode their payload as a small JSON object in `data`; the
  * authoritative copies remain `commands.exit_code` / `commands.reason_code`,
- * which §9.3's single terminal transaction writes at the same instant.
+ * which the same terminal transaction writes at the same instant.
  */
 export type TerminalEvent =
   | { readonly kind: "exit"; readonly exitCode: number }
@@ -159,7 +159,7 @@ class Subscriber {
     return this.#queuedBytes;
   }
 
-  /** §9.5: "overflow errors that subscriber's stream with `subscriber-lagged`". */
+  /** Mark this subscriber as lagged when its bounded queue overflows. */
   publish(event: CommandEvent): void {
     if (this.#closed || this.#lagged) return;
     const bytes = eventBytes(event);
@@ -180,7 +180,7 @@ class Subscriber {
     this.#wake?.();
   }
 
-  /** §9.5: an overflowed subscriber is errored, whichever path it is on. */
+  /** Throw the stable error for an overflowed subscriber. */
   assertNotLagged(): void {
     if (!this.#lagged) return;
     throw failure(createSandboxdError("subscriber-lagged"), {
@@ -239,7 +239,7 @@ export interface TerminalCommit {
   readonly event: TerminalEvent;
   readonly exitCode?: number | undefined;
   readonly reasonCode?: CommandReasonCode | undefined;
-  /** Extra work for §9.3's "any dependent operation transition". */
+  /** Extra work committed atomically with the terminal transition. */
   readonly inTransaction?: ((db: DatabaseSync) => void) | undefined;
 }
 
@@ -276,7 +276,7 @@ export class CommandSpool {
 
   // ---- writing -----------------------------------------------------------
 
-  /** Buffer one chunk. §9.5: "flush <= 50 ms or 64 KiB". */
+  /** Buffer one chunk, flushing once the byte threshold is reached. */
   append(commandId: string, kind: "stdout" | "stderr", data: Uint8Array): void {
     if (data.byteLength === 0) return;
     let buffer = this.#pending.get(commandId);
@@ -353,9 +353,8 @@ export class CommandSpool {
   }
 
   /**
-   * §9.3: "Exactly one transaction commits: the terminal `exit`/`error` event,
-   * the command's terminal state + `ended_at` + `exit_code`/`reason_code`, and
-   * any dependent operation transition."
+   * Commit the terminal event, command state and timestamps, exit or reason
+   * code, and any dependent operation transition in exactly one transaction.
    *
    * Buffered output is flushed first so the terminal row is genuinely last.
    */
@@ -396,12 +395,12 @@ export class CommandSpool {
     return event;
   }
 
-  // ---- caps (§9.5, §9.6) -------------------------------------------------
+  // ---- caps ---------------------------------------------------------------
 
   /**
-   * §9.5: "Spool cap 8 MiB/command: oldest stdout/stderr rows are pruned,
-   * `earliest_retained_sequence` advances, and the terminal event row is never
-   * pruned." §9.6 adds the per-sandbox and global ceilings.
+   * Enforce command, sandbox, and global spool caps. Oldest stdout and stderr
+   * rows are pruned, `earliest_retained_sequence` advances, and terminal event
+   * rows are retained.
    */
   #enforceCaps(db: DatabaseSync, commandId: string): void {
     pruneCommandSpool(db, commandId, this.#commandCap);
@@ -415,7 +414,7 @@ export class CommandSpool {
     pruneScopeSpool(db, this.#globalCap, null);
   }
 
-  // ---- subscribers (§9.5) ------------------------------------------------
+  // ---- subscribers --------------------------------------------------------
 
   #publish(commandId: string, event: CommandEvent): void {
     const set = this.#subscribers.get(commandId);
@@ -441,7 +440,7 @@ export class CommandSpool {
   }
 
   /**
-   * §6: `events({ after })`. Registration captures the committed high-water
+   * Registration captures the committed high-water
    * and joins the subscriber set in one synchronous step, so no event can slip
    * between the two.
    */
@@ -462,9 +461,8 @@ export class CommandSpool {
       });
     }
 
-    // §9.5 [R2-6]: "`events({ after })` with `after + 1 <
-    // earliest_retained_sequence` fails with `cursor-pruned` carrying
-    // `earliestRetainedSequence`; callers resume from there."
+    // Reject a pruned cursor and tell the caller the earliest retained
+    // sequence from which it can resume.
     if (after + 1 < command.earliest_retained_sequence) {
       throw failure(
         createSandboxdError("cursor-pruned", {
@@ -474,7 +472,7 @@ export class CommandSpool {
       );
     }
 
-    // §9.6: "<= 16 event subscribers" per sandbox.
+    // Bound subscriber memory and work per sandbox.
     if (this.sessionSubscriberCount(command.session_id) >= MAX_SUBSCRIBERS_PER_SESSION) {
       throw failure(
         createSandboxdError("limit-exceeded", {
@@ -508,7 +506,7 @@ export class CommandSpool {
         let sawTerminal = false;
         try {
           // Replay through the captured high-water, in short paginated reads
-          // (§8.1) so a long-lived reader never pins the WAL.
+          // so a long-lived reader never pins the WAL.
           while (cursor < highWater) {
             const rows = journal.queryAll<OutputRow>(
               `SELECT sequence, kind, data FROM command_output
@@ -533,7 +531,7 @@ export class CommandSpool {
           // and end, rather than waiting for an event that cannot come. This
           // is the path a subscription takes when the terminal row fell
           // outside the captured high-water, or when a long-finished
-          // command's output was pruned entirely under §9.6's per-sandbox cap.
+          // command's output was pruned entirely under the sandbox cap.
           if (isTerminalCommandState(journal, commandId)) {
             for (;;) {
               subscriber.assertNotLagged();
@@ -685,8 +683,8 @@ function advanceEarliestRetained(db: DatabaseSync, commandId: string, nextSeq: n
 }
 
 /**
- * §9.6: hold a sandbox (or the whole daemon) under its retained-spool ceiling
- * by dropping "oldest terminal commands' output ... first" — a running
+ * Keep a sandbox and the daemon under their retained-spool ceilings by
+ * dropping the oldest terminal commands' output first. A running
  * command's output is what a live subscriber is reading, so it is evicted last.
  */
 export function pruneScopeSpool(

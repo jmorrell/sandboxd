@@ -1,11 +1,6 @@
 /**
  * Throwable wrappers around the protocol's wire errors.
  *
- * SPEC.md §6.1: "One module owns every externally visible string ... Raw SDK
- * errors, host paths, stack traces, env values, and archive member names never
- * leave the daemon; journal rows store internal reason codes plus sanitized
- * detail."
- *
  * `@sandboxd/protocol` owns the *values* (`createSandboxdError`). This module
  * owns the *exception* that carries one, plus the internal-reason discipline:
  * an internal reason is a short closed-vocabulary token, never a message.
@@ -16,7 +11,7 @@ import { z } from "zod";
 
 /**
  * Internal reason codes are daemon-private breadcrumbs persisted next to a
- * failed operation's sanitized wire code (§8.2 `result_json`). They must look
+ * failed operation's sanitized wire code in `result_json`. They must look
  * like a code, never like a message — the pattern is what stops an SDK error
  * string from being smuggled into the journal.
  */
@@ -41,7 +36,7 @@ export interface SandboxdExceptionInit {
   readonly internalReason?: string | undefined;
   /**
    * Set when this exception *is* a recorded operation outcome being replayed
-   * (§8.2). Daemon-side callers and tests can read the exact recorded terminal
+   * from the operation journal. Daemon-side callers and tests can read the exact recorded terminal
    * state even when the wire code has to summarize it.
    */
   readonly terminalOutcome?: TerminalOperationState | undefined;

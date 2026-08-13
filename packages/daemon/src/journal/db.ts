@@ -1,33 +1,14 @@
+
 /**
- * The journal database: state-root handling, PRAGMAs, migrations, transaction
- * helper, and the prune/compaction accounting of SPEC.md §8.1.
+ * SQLite journal and daemon-owned filesystem helpers. The journal is the
+ * single-writer system of record and uses WAL, forward-only migrations and
+ * immediate write transactions. Owned paths are permission-tightened and
+ * checked against symlinks; atomic files use exclusive creation, fsync and
+ * rename.
  *
- * §8.1: "SQLite, WAL, single daemon writer. The whole state root
- * (`~/.local/state/sandboxd/`) is created `0700`, files `0600`, opened
- * `O_NOFOLLOW`; temp files are created exclusively and renamed into place
- * [R1-11]."
- *
- * §8.1 operational bounds [rev-8]: "schema versioning via `PRAGMA
- * user_version` with forward-only migrations; WAL mode with
- * `wal_autocheckpoint` plus an explicit TRUNCATE checkpoint after any prune
- * deleting > 64 MiB, followed by `PRAGMA incremental_vacuum`; ... `create` and
- * workspace/checkpoint admission require >= 1 GiB free on the state volume,
- * else `host-capacity`".
- *
- * ## Where Node's API cannot express the spec
- *
- * **`O_NOFOLLOW`.** `node:sqlite`'s `DatabaseSync` opens the database file
- * itself; it accepts a path and exposes no `open(2)` flags, so the daemon
- * cannot hand SQLite an `O_NOFOLLOW` descriptor. The same is true of the
- * `-wal` and `-shm` sidecars SQLite creates. What is implemented instead:
- * every path component of the state root and each of the three database files
- * is `lstat`-checked and rejected if it is a symbolic link, immediately before
- * the open, and the state root itself is `0700` so no other user can plant one
- * between the check and the open. Against a same-UID attacker this is a
- * TOCTOU-vulnerable approximation — which §2's threat model already accepts
- * ("any process running as the same UID on `debian-mbp`" is trusted).
- * Everything the daemon opens *itself* (temp files, checkpoints, the dev
- * grant) does use `O_NOFOLLOW | O_EXCL` — see {@link writeFileAtomicSync}.
+ * `node:sqlite` cannot accept a pre-opened `O_NOFOLLOW` descriptor, so the
+ * database and its sidecars use lstat checks within a mode-0700 directory.
+ * Same-UID processes are inside the deployment trust boundary.
  */
 
 import {
@@ -54,20 +35,15 @@ import { GIB, MIB, createSandboxdError } from "@sandboxd/protocol";
 import { failure } from "../errors.js";
 import { MIGRATIONS, SCHEMA_VERSION } from "./schema.js";
 
-/** §8.1: the journal lives at `<stateRoot>/journal.sqlite3`. */
 export const JOURNAL_FILENAME = "journal.sqlite3";
 
-/** §8.1 [R1-11]: "The whole state root ... is created `0700`, files `0600`". */
 export const STATE_ROOT_MODE = 0o700;
 export const STATE_FILE_MODE = 0o600;
 
-/** §8.1 [rev-8]: compact after any prune deleting more than this. */
 export const COMPACT_THRESHOLD_BYTES = 64 * MIB;
 
-/** §8.1 [rev-8]: "require >= 1 GiB free on the state volume, else `host-capacity`". */
 export const MIN_STATE_VOLUME_FREE_BYTES = GIB;
 
-/** §8.1 [rev-8]: WAL mode with `wal_autocheckpoint`. Pages, SQLite's unit. */
 export const DEFAULT_WAL_AUTOCHECKPOINT_PAGES = 1000;
 
 /** Single daemon writer, but a stray reader must not fail instantly. */
@@ -88,9 +64,6 @@ export interface JournalOptions {
   readonly compactThresholdBytes?: number;
 }
 
-// --------------------------------------------------------------------------
-// Filesystem helpers (§8.1 [R1-11])
-// --------------------------------------------------------------------------
 
 function refuse(internalReason: string, detail: string): never {
   throw failure(createSandboxdError("backend-failure", { retryable: false }), {
@@ -112,19 +85,6 @@ export function assertNotSymlink(path: string): void {
   }
 }
 
-/**
- * Create (or adopt) the state root as a `0700` directory.
- *
- * `mkdir`'s mode is masked by the umask, so the mode is re-applied
- * unconditionally: §8.1 requires `0700` "throughout" (§12 repeats it), and an
- * adopted directory created by an earlier, laxer run must be tightened.
- *
- * Only the final component is symlink-checked. Ancestors deliberately are not:
- * legitimate paths routinely traverse a symlinked ancestor (`/var` on macOS,
- * `/home` on some deployments), and §8.1's `O_NOFOLLOW` requirement is about
- * the files sandboxd itself creates, not about the operator's directory
- * layout.
- */
 export function ensureStateRoot(stateRoot: string): void {
   assertNotSymlink(stateRoot);
   mkdirSync(stateRoot, { recursive: true, mode: STATE_ROOT_MODE });
@@ -156,14 +116,6 @@ export function durableRenameSync(from: string, to: string): void {
   fsyncDir(dirname(to));
 }
 
-/**
- * §8.1 [R1-11]: "temp files are created exclusively and renamed into place".
- *
- * The temp file is opened `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW` with mode
- * `0600`, written, fsynced, closed, renamed over the target, and the
- * containing directory fsynced. A crash leaves either the old file or the new
- * one, never a partial one.
- */
 export function writeFileAtomicSync(
   path: string,
   data: string | Uint8Array,
@@ -190,10 +142,6 @@ export function writeFileAtomicSync(
   fsyncDir(directory);
 }
 
-/**
- * §8.1 [rev-8]: `create` and workspace/checkpoint admission require >= 1 GiB
- * free on the state volume, else `host-capacity`.
- */
 export function assertVolumeFree(
   path: string,
   minBytes: number = MIN_STATE_VOLUME_FREE_BYTES,
@@ -215,18 +163,7 @@ export function assertVolumeFree(
   }
 }
 
-// --------------------------------------------------------------------------
-// Prune accounting (§8.1 [rev-8])
-// --------------------------------------------------------------------------
 
-/**
- * Tracks how many bytes recent prunes have freed and performs the mandated
- * compaction once the threshold is crossed.
- *
- * The hook is exported (via {@link Journal.prune}) so §13's retention passes —
- * spool pruning, checkpoint deletion, journal tombstone collection — can all
- * report into one budget rather than each deciding when to compact.
- */
 export interface PruneAccounting {
   /** Report bytes made free by a prune. */
   notePrunedBytes(bytes: number): void;
@@ -335,7 +272,6 @@ export class Journal {
     );
   }
 
-  /** Forward-only migrations keyed on `PRAGMA user_version` (§8.1). */
   #migrate(): void {
     const current = Number(this.pragma("user_version") ?? 0);
     if (!Number.isInteger(current) || current < 0) {
@@ -358,7 +294,6 @@ export class Journal {
     }
   }
 
-  /** §8.1: files `0600`, including SQLite's WAL/SHM sidecars. */
   #tightenFileModes(): void {
     for (const file of [this.#path, `${this.#path}-wal`, `${this.#path}-shm`]) {
       if (!existsSync(file)) continue;
@@ -431,22 +366,7 @@ export class Journal {
     return values.length > 0 ? values[0] : undefined;
   }
 
-  // ------------------------------------------------------------------------
-  // Transactions (§8.3: admit and resolve are each one transaction)
-  // ------------------------------------------------------------------------
 
-  /**
-   * Run `fn` inside `BEGIN IMMEDIATE` / `COMMIT`, rolling back on throw.
-   *
-   * `BEGIN IMMEDIATE` (not `DEFERRED`) because §8.1 declares a single daemon
-   * writer and §8.3's admit transaction takes its write lock *before* the
-   * fencing check, so a concurrent reader can never cause a mid-transaction
-   * upgrade failure.
-   *
-   * Nesting joins the outer transaction through a SAVEPOINT, so a helper that
-   * needs atomicity composes without knowing whether its caller already has a
-   * transaction open.
-   */
   withTx<T>(fn: (db: DatabaseSync) => T): T {
     const db = this.#db;
     if (this.#txDepth === 0) {
@@ -490,9 +410,6 @@ export class Journal {
     return result;
   }
 
-  // ------------------------------------------------------------------------
-  // Compaction and capacity (§8.1 [rev-8])
-  // ------------------------------------------------------------------------
 
   /** WAL TRUNCATE checkpoint. No-op for an in-memory journal. */
   checkpointTruncate(): void {
@@ -540,11 +457,6 @@ export class Journal {
     },
   };
 
-  /**
-   * §8.1 [rev-8]: throws `host-capacity` when the state volume has less than
-   * `minBytes` free. Skipped (always passes) for an in-memory journal, which
-   * has no volume.
-   */
   assertStateVolumeFree(minBytes: number = MIN_STATE_VOLUME_FREE_BYTES): void {
     if (this.#stateRoot === null) return;
     assertVolumeFree(this.#stateRoot, minBytes);

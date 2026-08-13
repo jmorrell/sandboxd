@@ -1,19 +1,19 @@
 /**
- * Display-name generation. SPEC.md §7.
+ * Display-name generation.
  *
  * "`displayName`: `adjective-noun-suffix4` from curated in-repo word lists,
  * crypto-random, 4-char base32 suffix, unique in the journal, persisted before
  * `Machine.create`. smol machine name = `sbx-<displayName>` [A0 F9]."
  *
- * The word lists live in this directory (`adjectives.ts`, `nouns.ts`) — "in
- * repo", per §7, and deliberately *not* in `@sandboxd/protocol`: only the
+ * The word lists live in this directory (`adjectives.ts`, `nouns.ts`) and
+ * deliberately not in `@sandboxd/protocol`: only the
  * name's shape is protocol (`DisplayNameSchema`), so adding a word must never
  * be a protocol change.
  *
  * Uniqueness is a journal property, and only the caller holds the journal
  * transaction that will persist the row. {@link pickUniqueDisplayName}
  * therefore takes an `isTaken` predicate and loops a bounded number of times:
- * the check and the insert stay inside the same admit transaction (§8.3), so
+ * the check and the insert stay inside the same admission transaction, so
  * no concurrent operation can take the name between them.
  */
 
@@ -28,23 +28,23 @@ import { NOUNS } from "./nouns.js";
 
 /**
  * RFC 4648 lowercase base32. The protocol's `DisplayNameSchema` requires the
- * suffix to be `[a-z2-7]{4}`; using the same alphabet as the resource ids
- * (§7) keeps every daemon-minted identifier in one character class.
+ * suffix to be `[a-z2-7]{4}`; using the same alphabet as the resource IDs keeps
+ * every daemon-minted identifier in one character class.
  */
 const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 
 /**
  * Attempts before giving up on finding an unused name. The name space is
- * 201 × 236 × 32^4 ≈ 5.0e10, and §12 caps live sandboxes at 2, so exhausting
+ * 201 × 236 × 32^4 ≈ 5.0e10, far beyond the live-sandbox limit, so exhausting
  * 64 draws means the journal is in a state no retry will fix.
  */
 export const DEFAULT_NAME_ATTEMPTS = 64;
 
 /**
  * Uniform random index without modulo bias: draw 4 bytes, reject the tail of
- * the range that would skew the distribution. §7 says "crypto-random", and a
- * biased draw would make some names measurably more likely — which matters
- * because a display name appears in logs (§6.1) where refs and ids may not.
+ * the range that would skew the distribution. A biased draw would make some
+ * names measurably more likely, which matters because display names may appear
+ * in logs while references and IDs may not.
  */
 function randomIndex(bound: number): number {
   if (bound <= 0) throw new RangeError("bound must be positive");
@@ -103,10 +103,9 @@ export class RandomNameSource implements NameSource {
 /**
  * Draw names from `source` until `isTaken` says one is free, or fail.
  *
- * §7 requires the name to be "unique in the journal, persisted before
- * `Machine.create`"; the caller runs both this check and the insert inside its
- * admit transaction, which is what makes the uniqueness durable rather than
- * advisory.
+ * The caller runs both this check and the insert inside its admission
+ * transaction, making uniqueness durable rather than advisory and ensuring
+ * the name is persisted before `Machine.create`.
  */
 export function pickUniqueDisplayName(
   source: NameSource,

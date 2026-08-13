@@ -1,12 +1,6 @@
 /**
  * The injectable clock.
  *
- * SPEC.md §5: "Test seams are constructor-injected, never RPC [R2-15]: a
- * `Clock` (controllable in tests; drives expiry/retention) ...". §8.5 ("Expiry
- * is journal-clock-based (`Clock` injectable)"), §9.4 ("the deadline is
- * `started_at + timeoutSeconds` on the injectable `Clock`") and §13.1 ("All
- * intervals run on the injectable `Clock`") are its three consumers.
- *
  * The interface is deliberately minimal: epoch milliseconds plus a
  * `setTimeout`-shaped, handle-based timer API. Anything a daemon component
  * needs to schedule (expiry sweeps, command deadlines, the 5 s SIGTERM→SIGKILL

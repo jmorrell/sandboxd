@@ -1,14 +1,7 @@
 /**
- * `Clock`-based bounds on backend promises. SPEC.md §8.5, §9.4.
- *
- * §8.5 teardown honesty [rev-2]: "The 30 s bound on `Machine.delete` is a
- * timer on the daemon's promise, not an abort of the native call: at 30 s the
- * operation resolves `outcome-unknown`, a late return is ignored, and
- * reconciliation decides the final state."
- *
- * That sentence is the whole contract of this module: the work keeps running,
- * the daemon simply stops waiting. Nothing here cancels anything, and the
- * timer is on the injectable `Clock` so §16 steps 15 and 17 can drive it.
+ * Clock-based bounds on backend promises. A deadline stops the daemon from
+ * waiting; it does not cancel the underlying native call. Late settlement is
+ * ignored and recovery determines durable state when necessary.
  */
 
 import type { Clock } from "./clock.js";

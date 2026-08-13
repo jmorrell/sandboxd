@@ -1,53 +1,3 @@
-/**
- * The journal schema. SPEC.md §8.1, transcribed table by table.
- *
- * ## Fidelity rules followed here
- *
- * - Every table has exactly the columns §8.1 lists, in that order, with no
- *   additions. Where the spec's shorthand omits a type it is given the
- *   affinity its use implies (ids and codes `TEXT`, counters and epoch
- *   milliseconds `INTEGER`, output payload `BLOB`).
- * - Closed state vocabularies become `CHECK (... IN (...))` constraints
- *   generated from the const arrays in `@sandboxd/protocol`, so the database
- *   and the wire schemas cannot drift apart.
- * - Tables are `STRICT`, so a `TEXT` column can never hold an integer and a
- *   typo in a binding is a write-time error rather than silent corruption.
- * - Migrations are forward-only and versioned with `PRAGMA user_version`
- *   (§8.1 "schema versioning via `PRAGMA user_version` with forward-only
- *   migrations").
- *
- * ## Judgment calls (flagged)
- *
- * - **Foreign keys.** `PRAGMA foreign_keys` is ON, but only one relationship
- *   is declared: `command_output.command_id → commands.command_id ON DELETE
- *   CASCADE`, where a cascade is exactly the desired semantics. The other
- *   cross-table references are enforced in application code because §13
- *   prescribes an *ordered* teardown ("mark (journal) → unlink → finalize",
- *   plus refs revoked at distinct lifecycle points) that an FK cascade would
- *   pre-empt, and because `operation_ledger` must deliberately outlive the
- *   sandbox rows it names (§8.2 [rev-6]).
- * - **`command_output` payload.** §8.1 gives that table a single `data BLOB`
- *   column while §6 defines `exit` and `error` events as carrying `exitCode` /
- *   `reasonCode` instead of `data`. The terminal event row therefore stores
- *   its payload as a small JSON object in `data`; the authoritative copies
- *   remain `commands.exit_code` / `commands.reason_code` (§9.3 commits them in
- *   the same transaction). Left to the command-spool step to populate.
- * - **`sandboxes.last_error_code`** holds a protocol `ErrorCode` — that is
- *   what `SandboxInfo.lastErrorCode` is typed as in the protocol package —
- *   while the structured `SandboxReasonCode` of §6.1 [TL-10] surfaces through
- *   `SandboxInfo.stateReasonCode`. §8.1 does not disambiguate the column, and
- *   it gives the `sandboxes` table **no** column for `stateReasonCode` at all;
- *   none is added here (verbatim wins), so a later step must either derive it
- *   or land a migration adding one. Flagged as a spec gap.
- * - **`operations.fencing_generation` is nullable.** §8.1 lists the column but
- *   `create` (§8.2's other capability-producing operation) admits *before* any
- *   sandbox row exists, so it has no generation to record. NULL means "no
- *   fencing check applies"; the envelope treats NULL and a number as distinct
- *   recorded values for idempotency matching.
- * - **`events.kind`** gets no CHECK constraint: §13.1's structured
- *   measurement records are an open, growing set, not a closed state
- *   vocabulary.
- */
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -98,9 +48,6 @@ export function checkNullableEnum(column: string, values: readonly string[]): st
   return `CHECK (${column} IS NULL OR ${column} IN (${literals(values)}))`;
 }
 
-// --------------------------------------------------------------------------
-// Migration 1 — §8.1 in full
-// --------------------------------------------------------------------------
 
 const MIGRATION_1 = `
 -- sandboxes(session_id PK, display_name UNIQUE, machine_name UNIQUE, owner_id,
@@ -127,14 +74,13 @@ CREATE TABLE sandboxes (
   last_error_code      TEXT ${checkNullableEnum("last_error_code", ERROR_CODES)}
 ) STRICT;
 
--- §8.4 pass 4 sweeps overdue rows by state; §8.5's sweeper runs every 60 s.
 CREATE INDEX sandboxes_by_state ON sandboxes (state);
 CREATE INDEX sandboxes_by_expires_at ON sandboxes (expires_at);
 CREATE INDEX sandboxes_by_owner ON sandboxes (owner_id);
 
 -- operations(owner_id, operation_id, kind, session_id, params_hash,
 --            fencing_generation, state, result_json, created_at, updated_at,
---            PRIMARY KEY (owner_id, operation_id))            -- [R2-11]
+--            PRIMARY KEY (owner_id, operation_id))
 CREATE TABLE operations (
   owner_id           TEXT    NOT NULL,
   operation_id       TEXT    NOT NULL,
@@ -149,12 +95,11 @@ CREATE TABLE operations (
   PRIMARY KEY (owner_id, operation_id)
 ) STRICT;
 
--- Retention scans (§13) walk terminal operations by age.
 CREATE INDEX operations_by_updated_at ON operations (updated_at);
 CREATE INDEX operations_by_session ON operations (session_id);
 
 -- commands(command_id PK, session_id, operation_id, argv_json, cwd,
---          env_names_json,   -- names only; values are never persisted [rev-8]
+--          env_names_json,   -- names only; values are never persisted
 --          timeout_seconds, state, cancel_cause, exit_code, reason_code,
 --          next_sequence, spool_bytes, earliest_retained_sequence,
 --          created_at, started_at, ended_at)
@@ -206,7 +151,6 @@ CREATE TABLE sturdy_refs (
   created_at         INTEGER NOT NULL,
   expires_at         INTEGER,
   revoked_at         INTEGER,
-  -- §8.6: a command ref names a command, a session ref does not.
   CHECK ((kind = 'command') = (command_id IS NOT NULL))
 ) STRICT;
 
@@ -245,7 +189,7 @@ CREATE INDEX events_by_created_at ON events (created_at);
 
 -- operation_ledger(owner_id, operation_id, kind, session_id, params_hash,
 --                  terminal_outcome, created_at,
---                  PRIMARY KEY (owner_id, operation_id))  -- compact [rev-6]
+--                  PRIMARY KEY (owner_id, operation_id))
 CREATE TABLE operation_ledger (
   owner_id         TEXT    NOT NULL,
   operation_id     TEXT    NOT NULL,
@@ -272,7 +216,6 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
-/** Every table §8.1 defines, for integrity checks and test assertions. */
 export const JOURNAL_TABLES = [
   "sandboxes",
   "operations",

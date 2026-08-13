@@ -1,11 +1,5 @@
 /**
- * The `commands` row (SPEC.md §8.1) and its projection onto the wire type
- * `CommandInfo` (§6.3).
- *
- * The command *runtime* (§9) arrives with implementation-order step 5; this
- * module exists now because §6's `session.command(commandId)` and §8.6's
- * command sturdy refs must be enforceable against rows that already exist —
- * recovery (§8.4 pass 2) writes them.
+ * Journal command rows and their projection onto the wire `CommandInfo` type.
  */
 
 import type { DatabaseSync } from "node:sqlite";
@@ -26,7 +20,7 @@ export interface CommandRow {
   readonly operation_id: string;
   readonly argv_json: string;
   readonly cwd: string;
-  /** §8.1 [rev-8]: names only; values are never persisted. */
+  /** Environment names only; values are never persisted. */
   readonly env_names_json: string;
   readonly timeout_seconds: number;
   readonly state: CommandState;
@@ -48,8 +42,8 @@ export function loadCommandRow(db: DatabaseSync, commandId: string): CommandRow 
 }
 
 /**
- * §6.1 [R1-1]: a command is only ever reached through a ref or a derived
- * target, so "no such command" is `invalid-reference`.
+ * Commands are reached only through references or derived targets, so a
+ * missing row is indistinguishable from any other invalid reference.
  */
 export function requireCommandRow(db: DatabaseSync, commandId: string): CommandRow {
   const row = loadCommandRow(db, commandId);
@@ -62,7 +56,7 @@ export function requireCommandRow(db: DatabaseSync, commandId: string): CommandR
 }
 
 /**
- * Project a journal row onto the client-visible `CommandInfo` (§6.3), parsed
+ * Project a journal row onto the client-visible `CommandInfo`, parsed
  * by the protocol schema before it is returned.
  *
  * Withheld (per the protocol's own `CommandInfoSchema` note): `operation_id`,

@@ -1,26 +1,3 @@
-/**
- * The session target's *semantics*, without the RPC. SPEC.md §6, §8.6, §8.7.
- *
- * §6 defines `SandboxSession` as a capability: an object whose mere possession
- * conveys authority, bounded by the policy of the ref it came from. This class
- * is that object minus its transport — step 4 wraps it in a `capnweb`
- * `RpcTarget`, and nothing about authority moves when it does.
- *
- * Two rules from the spec shape every method:
- *
- * - §6 [R1-2]: "Closed permission set, **checked at every public method**".
- *   There is no path through this class that skips {@link #require}.
- * - §8.7: "Restored targets re-read the generation at every admit, so a stale
- *   in-memory target cannot mutate after a transfer." The target holds the
- *   generation its *ref* carried and re-reads the *live* one per call; a fence
- *   bump therefore de-authorizes an already-constructed target instantly,
- *   without anyone writing `revoked_at` [rev-1].
- *
- * `preview` remains deliberately absent until the preview slice lands. The
- * implemented command and workspace methods below each retain their own
- * permission in {@link SESSION_PERMISSIONS}.
- */
-
 import type {
   ArchiveStream,
   CommandInfo,
@@ -45,9 +22,8 @@ import { CommandTarget } from "./command-target.js";
 import type { WorkspaceService } from "../workspaces/service.js";
 
 /**
- * Which permission each §6 method requires. Listed in full — including the
- * methods this build does not implement — so the mapping is reviewable against
- * §6's closed set in one place.
+ * The permission required by each session method, kept together so the closed
+ * mapping is easy to audit.
  */
 export const SESSION_PERMISSIONS = Object.freeze({
   inspect: "inspect",
@@ -66,7 +42,7 @@ export const SESSION_PERMISSIONS = Object.freeze({
 export interface TargetContext {
   readonly journal: Journal;
   readonly service: SandboxService;
-  /** §9's runtime. Absent only in tests that exercise lifecycle alone. */
+  /** Command runtime. Absent only in lifecycle-focused tests. */
   readonly commands?: CommandService;
   readonly workspaces?: WorkspaceService;
 }
@@ -74,9 +50,9 @@ export interface TargetContext {
 export interface SessionTargetState {
   readonly ownerId: string;
   readonly sessionId: string;
-  /** The ref's stored `policy_json` subset (§8.1, §8.6). */
+  /** The ref's stored `policy_json` subset. */
   readonly policy: readonly Permission[];
-  /** The generation the ref was minted under (§8.7). */
+  /** The generation the ref was minted under. */
   readonly refGeneration: number;
 }
 
@@ -125,8 +101,8 @@ export class SessionTarget {
   }
 
   /**
-   * The live generation, re-read per call (§8.7). A missing row means the
-   * sandbox was pruned (§13); the target is then unusable, which is a ref
+   * The live generation, re-read per call. A missing row means the
+   * sandbox was pruned; the target is then unusable, which is a ref
    * failure like any other.
    */
   liveGeneration(): number {
@@ -139,7 +115,7 @@ export class SessionTarget {
     return generation;
   }
 
-  /** What this target may do *right now*, after §8.7 attenuation. */
+  /** What this target may do *right now*, after attenuation. */
   effectivePolicy(): Permission[] {
     const live = this.liveGeneration();
     return this.#state.policy.filter((permission) => {
@@ -166,7 +142,7 @@ export class SessionTarget {
     });
   }
 
-  // ---- §6 SandboxSession -------------------------------------------------
+  // ---- SandboxSession -------------------------------------------------
 
   async inspect(): Promise<SandboxInfo> {
     this.#require(SESSION_PERMISSIONS.inspect);
@@ -217,7 +193,7 @@ export class SessionTarget {
     return this.#ctx.service.destroy(destroyRequest);
   }
 
-  /** §6: `exec(req: ExecRequest)`. §9.1's bounds are the protocol schema's. */
+  /** Start a command after the RPC layer validates its bounded request. */
   async startCommand(request: ExecRequest): Promise<StartedCommandRecord> {
     this.#require(SESSION_PERMISSIONS.startCommand);
     return this.#requireCommands().exec({
@@ -302,12 +278,12 @@ export class SessionTarget {
   }
 
   /**
-   * §6 [R1-2]: "`session.command(id)` requires `command.read` and
-   * `command.session_id === session_id`".
+   * `session.command(id)` requires `command.read` and a command belonging to
+   * this session.
    *
    * The derived target's policy is the intersection of this session's policy
-   * with the command permissions — §6: "Derived targets never exceed their
-   * parent." A session ref that lacks `command.cancel` therefore cannot mint a
+   * with the command permissions. A session ref that lacks `command.cancel`
+   * therefore cannot mint a
    * command target that has it.
    */
   async command(commandId: string): Promise<CommandTarget> {
@@ -315,7 +291,7 @@ export class SessionTarget {
     const row = requireCommandRow(this.#ctx.journal.db, commandId);
     if (row.session_id !== this.#state.sessionId) {
       // Same opaque answer as an unknown command: a caller must not be able to
-      // probe for command ids belonging to another session (§6.1 [R1-12]).
+      // probe for command ids belonging to another session.
       throw failure(createSandboxdError("invalid-reference"), {
         internalReason: "command-session-mismatch",
       });
@@ -331,8 +307,8 @@ export class SessionTarget {
 }
 
 /**
- * §6: "milestone one issues ... `command.read|command.cancel` command refs".
- * Intersected with the parent so the derivation can only narrow.
+ * Command refs request read and cancel permissions, intersected with the
+ * parent's policy so derivation can only narrow authority.
  */
 export function derivedCommandPolicy(parent: readonly Permission[]): Permission[] {
   const wanted: Permission[] = ["command.read", "command.cancel"];

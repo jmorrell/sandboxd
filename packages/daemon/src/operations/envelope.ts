@@ -1,65 +1,9 @@
+
 /**
- * The three-phase operation envelope. SPEC.md §8.3, §8.2, §8.7.
- *
- * §8.3: "Every external effect (`Machine.*` call, workspace/checkpoint
- * filesystem work) runs inside a three-phase envelope executed under that
- * mutex:
- *   1. **Admit** (SQLite tx): validate fencing generation, record operation
- *      `running` + transitional resource state ...
- *   2. **Effect**: the SDK/filesystem call.
- *   3. **Resolve** (SQLite tx): record terminal operation state + resource
- *      state.
- * ... The generation check is inside the admit transaction's UPDATE … WHERE."
- *
- * Everything the daemon mutates goes through {@link runOperation}. The caller
- * supplies three callbacks — `admit` (inside the admit tx), `effect` (outside
- * SQLite), `resolve` (inside the resolve tx) — and the envelope owns
- * idempotency, fencing, the mutex, sanitization, and the fault seams.
- *
- * ## Idempotency and replay (§8.2)
- *
- * "Acceptance inserts the operation row — `(owner_id, operation_id)` key;
- * recorded `kind`, `session_id`, `fencing_generation`, canonical `params_hash`
- * — in the same transaction as the mutation's first state transition. Replay
- * matching all recorded fields returns the recorded result; any mismatch →
- * `operation-conflict` [R2-11]."
- *
- * Ordering inside the admit transaction is therefore: **idempotency first**,
- * fencing second. That order is deliberate and has an observable consequence
- * worth stating: a replay carrying a *stale* generation matches its own
- * recorded generation and replays successfully, rather than failing `fenced`.
- * That is the right answer — the operation was admitted while the ref was
- * still current, and §8.2's replay guarantee is about the operation, not the
- * ref. A *new* operation id from a stale generation still fails `fenced`
- * before any effect, which is what §8.3 and §8.7 actually promise.
- *
- * ## Capability-producing replay (§8.2 [R2-12])
- *
- * "Capability-producing operations (`create`, `exec`) commit the resource row,
- * the sturdy-ref row, and the operation result in one transaction. On replay
- * after a lost response, the daemon **mints a fresh equivalent sturdy ref** in
- * a new transaction and returns it with a fresh live handle; replay is
- * semantically equivalent, not byte-identical."
- *
- * The envelope models this with two distinct hooks, matching the two distinct
- * transactions the spec describes:
- *
- * - `resolve` runs **inside the resolve transaction**. A capability-producing
- *   operation mints its sturdy-ref row there, alongside the resource row and
- *   the operation result, and returns `{ record, value }`: `record` is the
- *   durable *descriptor* persisted to `operations.result_json`, `value` is the
- *   live result handed to this (first) caller.
- * - `materialize` runs **only on the replay path**, after the recorded
- *   descriptor is read back, and is expected to open its **own** transaction
- *   (it is handed the `Journal`, not a `db`) to mint a fresh equivalent ref.
- *
- * A descriptor must therefore contain what a fresh ref can be minted *from*
- * (session id, command id, policy, generation) and must not contain the ref
- * itself — a replay that returned the recorded ref string would be
- * byte-identical replay of a capability, which [R2-12] explicitly rejects.
- *
- * Operations that produce no capability omit `materialize`; their recorded
- * descriptor *is* the result and replays byte-identically.
+ * Durable three-phase wrapper for every mutation with an external effect.
+ * Admission records a running operation and transitional resource state, the
+ * effect runs outside SQLite, and resolution records the terminal result. The
+ * wrapper also owns serialization, fencing, replay and error sanitization.
  */
 
 import type { DatabaseSync } from "node:sqlite";
@@ -88,13 +32,6 @@ import type { OperationKind } from "./kinds.js";
 // Distinguished control-flow errors
 // --------------------------------------------------------------------------
 
-/**
- * Thrown from an `effect` when the effect's outcome genuinely cannot be
- * determined — §8.5's 30 s `Machine.delete` bound, §9.3's "stream closure
- * without a durably observed exit". The envelope resolves the operation
- * `outcome-unknown` (§8.2: "surfaced, never auto-retried") and rethrows it as
- * the `outcome-unknown` wire error.
- */
 export class UnknownOutcomeError extends Error {
   readonly internalReason: string;
 
@@ -105,13 +42,6 @@ export class UnknownOutcomeError extends Error {
   }
 }
 
-/**
- * Thrown after a resolve transaction commits when
- * {@link FaultInjector.dropResponseAfterCommit} is armed: the operation is
- * durably terminal, but the caller never learns its result (§8.2's lost
- * response, acceptance step 9). The correct client behaviour is to replay the
- * same `operationId`.
- */
 export class DroppedResponseError extends Error {
   readonly ownerId: string;
   readonly operationId: string;
@@ -128,16 +58,6 @@ export class DroppedResponseError extends Error {
 // Fault labels
 // --------------------------------------------------------------------------
 
-/**
- * The labeled crash points the envelope offers (§5 "crash-at-labeled-point").
- * Each is consulted twice: once with the bare label, once as
- * `` `${label}:${kind}` `` — so a test can arm "any operation" or "only this
- * kind of operation".
- *
- * `afterAdmit` is the interesting one for recovery: crashing there leaves the
- * operation row `running` with its transitional resource state committed,
- * which is exactly the input state §8.4's recovery table consumes.
- */
 export const OPERATION_CRASH_POINTS = {
   beforeAdmit: "operation.before-admit",
   afterAdmit: "operation.after-admit",
@@ -169,7 +89,6 @@ export interface OperationEnv {
   readonly mutex: SessionMutex;
 }
 
-/** The recorded identity of an operation (§8.2), shared by every callback. */
 export interface OperationIdentity {
   readonly ownerId: string;
   readonly operationId: string;
@@ -184,25 +103,6 @@ export interface OperationIdentity {
 export interface AdmitContext extends OperationIdentity {
   readonly db: DatabaseSync;
   readonly now: number;
-  /**
-   * Record the session id this operation created, for operations admitted
-   * with `sessionId: null`.
-   *
-   * §8.1 gives `operations` a `session_id` column, but `create` mints the
-   * session id *inside* its own admit transaction — there is nothing to
-   * declare beforehand and nothing to fence against. Without this hook the
-   * `creating` row would have no link back to its operation, and §8.4 pass 3
-   * ("every repair updates resource and operation rows in one transaction")
-   * would be unimplementable.
-   *
-   * The bound id is written into the operation row's `session_id` and is
-   * deliberately **excluded from replay matching** (see
-   * {@link recordedFieldsMatch}): the operation declared `null`, so `null` is
-   * what a replay declares too, and `(owner_id, operation_id)` already
-   * identifies the row uniquely.
-   *
-   * Throws if the operation declared a session id.
-   */
   bindSessionId(sessionId: string): void;
 }
 
@@ -222,11 +122,6 @@ export interface ResolveContext<TRecord> extends OperationIdentity {
   readonly record: TRecord;
 }
 
-/**
- * Runs inside the *failure* resolve transaction. This is the seam for §8.5's
- * compensating transitions ("`destroying → ready|stopped` is a legal,
- * journaled compensating transition").
- */
 export interface CompensateContext extends OperationIdentity {
   readonly db: DatabaseSync;
   readonly now: number;
@@ -234,11 +129,6 @@ export interface CompensateContext extends OperationIdentity {
   readonly error: SandboxdException;
 }
 
-/**
- * Runs on the replay path only, *outside* any transaction: open your own via
- * `journal.withTx` (§8.2 requires a fresh ref to be minted "in a new
- * transaction").
- */
 export interface MaterializeContext extends OperationIdentity {
   readonly journal: Journal;
   readonly clock: Clock;
@@ -262,11 +152,6 @@ export interface RunOperationSpec<TRecord extends JsonValue, TValue = TRecord> {
    * no session yet (`create`), which serializes per owner instead.
    */
   readonly sessionId: string | null;
-  /**
-   * Full parameters. Hashed (§8.2) and then discarded: the envelope never
-   * persists or forwards them, which is what keeps exec env *values* out of
-   * the journal (§8.1 [rev-8]).
-   */
   readonly params: JsonValue;
   /**
    * The generation the caller's ref carries. `null` skips the fencing check
@@ -279,9 +164,7 @@ export interface RunOperationSpec<TRecord extends JsonValue, TValue = TRecord> {
   readonly effect: (ctx: EffectContext) => TRecord | Promise<TRecord>;
   /** Resolve-phase resource transition; may amend the record and supply the value. */
   readonly resolve?: (ctx: ResolveContext<TRecord>) => ResolveOutcome<TRecord, TValue> | void;
-  /** Compensating transition when the effect fails (§8.5). */
   readonly compensate?: (ctx: CompensateContext) => void;
-  /** Replay-path re-materialization (§8.2 [R2-12]). */
   readonly materialize?: (record: TRecord, ctx: MaterializeContext) => TValue | Promise<TValue>;
 }
 
@@ -330,7 +213,6 @@ const SELECT_LEDGER = `
     FROM operation_ledger
    WHERE owner_id = ? AND operation_id = ?`;
 
-/** §8.3: "The generation check is inside the admit transaction's UPDATE … WHERE." */
 const FENCE_GUARD = `
   UPDATE sandboxes
      SET fencing_generation = ?
@@ -354,18 +236,7 @@ const TERMINAL_OPERATION_STATE_SET: ReadonlySet<string> = new Set([
   "outcome-unknown",
 ]);
 
-// --------------------------------------------------------------------------
-// Sanitized failure records (§6.1)
-// --------------------------------------------------------------------------
 
-/**
- * What a non-succeeded operation stores in `result_json`.
- *
- * §6.1: raw SDK errors, host paths, stack traces, env values and archive
- * member names never leave the daemon, and "journal rows store internal reason
- * codes plus sanitized detail". So: the closed wire code, the closed wire
- * `details`, and a closed-shaped internal reason token. Never a message.
- */
 interface FailureRecord {
   readonly code: ErrorCode;
   readonly internalReason?: string;
@@ -498,12 +369,6 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
       throw conflict(identity.operationId, "operation-params-mismatch");
     }
     if (!TERMINAL_OPERATION_STATE_SET.has(existing.state)) {
-      // The session mutex serializes same-session operations in-process, so a
-      // non-terminal row here means a previous daemon died between admit and
-      // resolve. §8.4's recovery table is what terminalizes it at startup;
-      // encountering one at runtime is honestly `outcome-unknown` (§8.2:
-      // "surfaced, never auto-retried"). Re-executing would be the one thing
-      // idempotency forbids.
       throw failure(createSandboxdError("outcome-unknown"), {
         internalReason: "operation-in-flight",
         terminalOutcome: "outcome-unknown",
@@ -525,13 +390,10 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
     };
   }
 
-  // §8.2 [rev-6]: idempotency outlives artifact retention.
   const ledger = db
     .prepare(SELECT_LEDGER)
     .get(identity.ownerId, identity.operationId) as LedgerRow | undefined;
   if (ledger !== undefined) {
-    // The ledger has no `fencing_generation` column (§8.1), so the recorded
-    // fields it can compare are kind, session and params hash.
     const ledgerSessionMatches =
       identity.sessionId === null || (ledger.session_id ?? null) === identity.sessionId;
     if (
@@ -544,7 +406,6 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
     return { kind: "replay-ledger", state: ledger.terminal_outcome as TerminalOperationState };
   }
 
-  // §8.3/§8.7: fencing generation validated inside the admit tx's UPDATE … WHERE.
   if (identity.fencingGeneration !== null) {
     if (identity.sessionId === null) {
       throw new TypeError("runOperation: fencingGeneration requires a sessionId");
@@ -559,8 +420,6 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
         | { fencing_generation: number }
         | undefined;
       if (row === undefined) {
-        // The ref named a session this journal does not have. §6.1: every
-        // ref failure is `invalid-reference`, never `not-found`.
         throw failure(createSandboxdError("invalid-reference"), {
           internalReason: "session-row-missing",
         });
@@ -600,16 +459,6 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
 // The envelope
 // --------------------------------------------------------------------------
 
-/**
- * Execute one operation under the §8.3 three-phase envelope.
- *
- * Resolves with the operation's value; throws {@link SandboxdException} for
- * every protocol-visible failure (`operation-conflict`, `fenced`,
- * `invalid-reference`, whatever the effect raised, `outcome-unknown`),
- * {@link DroppedResponseError} when the response fault is armed, and
- * `InjectedCrashError` when a crash point is armed — the last of which
- * deliberately leaves the operation row exactly as a dead daemon would.
- */
 export function runOperation<TRecord extends JsonValue>(
   env: OperationEnv,
   spec: RunOperationSpec<TRecord, TRecord> & { readonly materialize?: undefined },
@@ -640,9 +489,6 @@ function runOperationInternal<TRecord extends JsonValue, TValue>(
     paramsHash: hashParams(spec.params),
   };
 
-  // §8.3: one mutex per session. An operation with no session yet (`create`)
-  // serializes per owner, which is what §12's "<= 2 concurrent non-destroyed
-  // sandboxes" admission check will need to be atomic against.
   const lockKey = spec.sessionId ?? `owner:${spec.ownerId}`;
   const waitStartedAt = performance.now();
   const operationStartedAt = waitStartedAt;
@@ -762,8 +608,6 @@ async function runLocked<TRecord extends JsonValue, TValue>(
     setMainSpanAttributes({
       [SANDBOXD_ATTRIBUTES.operationEffectMs]: performance.now() - effectStartedAt,
     });
-    // A crash point models daemon death: no resolve transaction is written,
-    // and the operation row stays `running` for §8.4's recovery.
     if (error instanceof Error && isInjectedCrash(error)) throw error;
     const failureResolveStartedAt = performance.now();
     const resolved = resolveFailure(env, spec, identity, error);
@@ -854,27 +698,6 @@ function replayFailureException(
   });
 }
 
-/**
- * §8.2 [rev-6]: "Replaying an operation whose artifacts are gone returns its
- * recorded terminal outcome with `details.artifactsExpired: true` — it never
- * re-executes".
- *
- * **Judgment call (flagged).** The ledger row is deliberately compact: it
- * keeps the terminal *outcome* but not the result, so a replayed `succeeded`
- * operation has no value left to return. The envelope therefore surfaces every
- * ledger replay as a throw carrying `details.artifactsExpired: true`, mapping
- * the recorded outcome onto the closed §6.1 vocabulary:
- *
- * - `succeeded` → `not-found` (the operation did succeed; its artifacts are
- *   gone). `not-found` is "non-ref resources only" per §6.1, which fits: the
- *   missing thing is a journal artifact, not a reference.
- * - `failed` → `backend-failure`, non-retryable (the specific recorded code
- *   was not retained).
- * - `outcome-unknown` → `outcome-unknown`.
- *
- * In every case `SandboxdException.terminalOutcome` carries the exact recorded
- * outcome for daemon-side callers, and the operation is never re-executed.
- */
 function ledgerReplayException(state: TerminalOperationState): SandboxdException {
   const code: ErrorCode =
     state === "succeeded" ? "not-found" : state === "failed" ? "backend-failure" : "outcome-unknown";

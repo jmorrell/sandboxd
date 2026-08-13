@@ -1,10 +1,7 @@
 /**
- * `@sandboxd/client` — the typed client library. SPEC.md §5, §6, §6.2.
- *
- * §5: "`packages/client` (test CLI "sbx"): thin protocol consumer". Thin is
- * the design goal: this package holds no policy, no journal knowledge and no
- * authority of its own — it opens a WebSocket, hands over a grant, and returns
- * typed stubs.
+ * `@sandboxd/client` is a thin protocol consumer. It holds no policy, journal
+ * knowledge, or authority of its own: it opens a WebSocket, authenticates with
+ * a grant, and returns typed capability stubs.
  *
  * ## The wire-error convention
  *
@@ -14,13 +11,7 @@
  * protocol error is a protocol violation, never coerced into a
  * plausible-looking code.
  *
- * ## Typed surface
- *
- * The interfaces below mirror *what the daemon actually serves today*, not the
- * full §6 surface: `preview` lands with the preview slice. Typing it now would let
- * a caller compile against a method that is guaranteed to fail at runtime,
- * which is the "approximated with weaker semantics" failure §3.1 [TL-1] warns
- * about. `capabilities()` is how a caller discovers the difference (§6.4).
+ * The interfaces below mirror what the daemon currently serves.
  */
 
 import { readFileSync } from "node:fs";
@@ -61,7 +52,7 @@ export interface ClientCommand {
   wait(): Promise<CommandInfo>;
   readOutput(request?: { maxBytes?: number }): Promise<CommandOutput>;
   followOutput(): Promise<ReadableStream<CommandOutputEvent>>;
-  /** §6, §9.4. §8.7 makes this a write, so a stale ref is `fenced`. */
+  /** Cancellation is a write, so a stale ref is fenced. */
   cancel(operationId: string): Promise<CommandInfo>;
 }
 
@@ -111,7 +102,7 @@ export interface ClientBootstrap {
 // Errors
 // --------------------------------------------------------------------------
 
-/** A failure the daemon described with a protocol error (§6.1). */
+/** A failure the daemon described with a protocol error. */
 export class SandboxdClientError extends Error {
   readonly wire: SandboxdError;
 
@@ -162,7 +153,7 @@ export async function typed<T>(work: () => Promise<T>): Promise<T> {
 }
 
 // --------------------------------------------------------------------------
-// Grant discovery (§12)
+// Grant discovery
 // --------------------------------------------------------------------------
 
 export const GRANT_ENV_VAR = "SANDBOXD_GRANT";
@@ -178,7 +169,7 @@ export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /**
- * §12: the grant lives in `<stateRoot>/dev-grant` (0600). The environment
+ * The grant lives in `<stateRoot>/dev-grant` with mode `0600`. The environment
  * variable wins so a test or a script can point at another daemon without
  * touching the filesystem.
  */
@@ -193,18 +184,18 @@ export function readGrant(env: NodeJS.ProcessEnv = process.env): string {
 // --------------------------------------------------------------------------
 
 export interface ConnectOptions {
-  /** Unix socket path (the §6.2 default listener). */
+  /** Unix socket path. */
   readonly socketPath?: string;
-  /** Or an explicit URL, e.g. `ws://127.0.0.1:7411` for §6.2's TCP mode. */
+  /** Or an explicit URL, e.g. `ws://127.0.0.1:7411` for TCP mode. */
   readonly url?: string;
 }
 
 export interface SandboxdConnection {
   readonly url: string;
-  /** The ambient bootstrap capability — `authenticate` and nothing else (§6). */
+  /** The ambient bootstrap capability — `authenticate` and nothing else. */
   readonly bootstrap: ClientBootstrap;
   authenticate(grant: string): Promise<ClientControl>;
-  /** Fetch capabilities and reject an unrecognized protocol version (§6). */
+  /** Fetch capabilities and reject an unrecognized protocol version. */
   capabilities(control: ClientControl): Promise<BackendCapabilities>;
   close(): void;
 }
@@ -383,7 +374,7 @@ export function connect(options: ConnectOptions = {}): SandboxdConnection {
         if (!parsed.success) {
           throw new Error("daemon returned malformed capabilities");
         }
-        // §6 key rules: "clients reject an unrecognized `protocolVersion`".
+        // A client must not guess at the semantics of an unknown version.
         if (parsed.data.protocolVersion !== PROTOCOL_VERSION) {
           throw new Error(
             `unsupported protocolVersion ${String(parsed.data.protocolVersion)}; this client speaks ${PROTOCOL_VERSION}`,

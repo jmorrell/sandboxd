@@ -1,7 +1,3 @@
-/**
- * The `sandboxes` row (SPEC.md §8.1) and its projection onto the wire type
- * `SandboxInfo` (§6.3).
- */
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -36,11 +32,6 @@ export function loadSandboxRow(db: DatabaseSync, sessionId: string): SandboxRow 
   return db.prepare(SELECT_SANDBOX).get(sessionId) as SandboxRow | undefined;
 }
 
-/**
- * §6.1 [R1-1, R1-12]: a sandbox is only ever reached through a sturdy ref or a
- * live capability, so "no such session" is `invalid-reference`, never
- * `not-found` (which §6.1 reserves for non-ref resources).
- */
 export function requireSandboxRow(db: DatabaseSync, sessionId: string): SandboxRow {
   const row = loadSandboxRow(db, sessionId);
   if (row === undefined) {
@@ -51,19 +42,6 @@ export function requireSandboxRow(db: DatabaseSync, sessionId: string): SandboxR
   return row;
 }
 
-/**
- * Project a journal row onto the client-visible `SandboxInfo` (§6.3).
- *
- * The result is parsed by the protocol schema before it is returned, so a
- * daemon-side mistake (a state outside the vocabulary, a malformed display
- * name) fails here rather than reaching a client. Withheld fields —
- * `owner_id`, `machine_name`, `fencing_generation`, `preview_host_port`,
- * `destroyed_at` — are enumerated in the protocol's own `SandboxInfoSchema`
- * documentation.
- *
- * `stateReasonCode` (§6.1 [TL-10]) is **not** projected: §8.1's `sandboxes`
- * table has no column for it. Flagged as a spec gap in step 2a and still open.
- */
 export function toSandboxInfo(row: SandboxRow): SandboxInfo {
   const info: SandboxInfo = {
     sessionId: row.session_id,

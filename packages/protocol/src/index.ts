@@ -1,6 +1,6 @@
 /**
  * `@sandboxd/protocol` — runtime-neutral wire schemas, vocabularies and
- * capability interfaces for sandboxd (SPEC.md §6).
+ * capability interfaces for sandboxd.
  *
  * The package imports nothing but `zod`. Zod schemas are the single source of
  * truth for wire validation; every TypeScript type here derives from one.

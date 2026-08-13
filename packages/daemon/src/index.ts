@@ -1,19 +1,4 @@
-/**
- * `@sandboxd/daemon` — the durability core (SPEC.md §8.1–§8.3, §8.7).
- *
- * Implemented so far: the injectable {@link Clock} and {@link FaultInjector}
- * seams (§5), the SQLite journal and its schema (§8.1), canonical params
- * hashing (§8.2), the per-session mutex (§8.3), the three-phase operation
- * envelope with idempotent replay and fencing (§8.2, §8.3, §8.7), the
- * operation ledger (§8.2 [rev-6], §13), the internal `SandboxBackend` and its
- * `FakeBackend` (§5), sandbox lifecycle operations with §12 admission (§8.5,
- * §12), and startup reconciliation (§8.4).
- *
- * Deliberately absent, with seams left for them: sturdy refs and the curated
- * word lists (§7, §8.6), the Cap'n Web RPC targets (§6), `SmolLocalBackend`
- * plus command execution (§9), workspace transfer and checkpoints (§10), and
- * the expiry sweeper (§8.5).
- */
+/** Public exports for the sandboxd daemon, persistence, and backend layers. */
 
 export * from "./auth/grant.js";
 export * from "./backend/fake.js";

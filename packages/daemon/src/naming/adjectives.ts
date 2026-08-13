@@ -1,5 +1,5 @@
 /**
- * Curated word list for display names (`adjective-noun-suffix4`). SPEC.md §7.
+ * Curated adjective list for display names (`adjective-noun-suffix4`).
  * 201 entries: lowercase a-z, 3-12 chars, unique, alphabetical.
  */
 export const ADJECTIVES = [

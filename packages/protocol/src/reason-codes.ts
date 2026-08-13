@@ -1,32 +1,21 @@
-/**
- * The two closed *reason* vocabularies from SPEC.md §6.1.
- *
- * "All vocabularies live in `packages/protocol` and are exhaustive."
- */
-
 import { z } from "zod";
 
 // --------------------------------------------------------------------------
-// Command reason codes (SPEC.md §6.1)
+// Command reason codes
 // --------------------------------------------------------------------------
 
-/**
- * Appears in `CommandInfo.reasonCode` and in terminal `error` events
- * (SPEC.md §6 key rules: "Error events carry closed `reasonCode`s, not free
- * text").
- */
 export const COMMAND_REASON_CODES = [
-  /** Stream ended before the `SBX-LAUNCHED` handshake (§9.2). */
+  /** Stream ended before the `SBX-LAUNCHED` handshake. */
   "launch-failed",
-  /** `started_at + timeoutSeconds` elapsed (§9.4). */
+  /** `started_at + timeoutSeconds` elapsed. */
   "timeout",
-  /** Explicit `cancel` settled (§9.4). */
+  /** Explicit `cancel` settled. */
   "canceled",
-  /** Recovery pass 2 terminalized a command the daemon restart killed (§8.4). */
+  /** Recovery pass 2 terminalized a command the daemon restart killed. */
   "daemon-restart",
-  /** The command died with a sandbox `stop` (§9.4). */
+  /** The command died with a sandbox `stop`. */
   "guest-stop",
-  /** The held `execStream` closed without a durably observed exit (§9.3). */
+  /** The held `execStream` closed without a durably observed exit. */
   "stream-lost",
 ] as const;
 
@@ -35,7 +24,7 @@ export type CommandReasonCode = (typeof COMMAND_REASON_CODES)[number];
 export const CommandReasonCodeSchema = z.enum(COMMAND_REASON_CODES);
 
 // --------------------------------------------------------------------------
-// Sandbox reason codes (SPEC.md §6.1 [TL-10])
+// Sandbox reason codes
 // --------------------------------------------------------------------------
 
 /**

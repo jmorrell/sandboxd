@@ -1,17 +1,6 @@
 /**
- * The command target's *semantics*, without the RPC. SPEC.md §6, §8.7.
- *
- * §6 declares `Command { inspect, events, cancel }`. Only `inspect` ships
- * here: `events` needs the durable spool (§9.5) and `cancel` needs the
- * signalling escalation (§9.4), both of which arrive with implementation-order
- * step 5. They are absent rather than stubbed, for the reason given in
- * `session-target.ts`.
- *
- * §8.7 applies to command refs exactly as it does to session refs: "write
- * authority of **all** older session *and command* refs ends atomically with
- * the generation bump ... `cancel` is a write." The generation is a property
- * of the *session*, so a command target re-reads its session's live generation
- * on every call.
+ * Command capability semantics without the RPC wrapper. Every call checks the
+ * stored permission policy and the owning session's live fencing generation.
  */
 
 import type {
@@ -29,13 +18,13 @@ import { failure } from "../errors.js";
 import { currentGeneration, requirePermission } from "../refs/permissions.js";
 import type { TargetContext } from "./session-target.js";
 
-/** Which permission each §6 `Command` method requires. */
+/** Which permission each `Command` method requires. */
 export const COMMAND_PERMISSIONS = Object.freeze({
   inspect: "command.read",
   wait: "command.read",
   readOutput: "command.read",
   followOutput: "command.read",
-  /** §8.7: "`cancel` is a write." */
+  /** Cancellation is a write and is removed by read-only attenuation. */
   cancel: "command.cancel",
 } as const) satisfies Readonly<Record<string, Permission>>;
 
@@ -81,7 +70,7 @@ export class CommandTarget {
     return this.#state.refGeneration;
   }
 
-  /** The live generation of the owning session, re-read per call (§8.7). */
+  /** The live generation of the owning session, re-read per call. */
   liveGeneration(): number {
     const generation = currentGeneration(this.#ctx.journal, this.#state.sessionId);
     if (generation === undefined) {
@@ -118,7 +107,7 @@ export class CommandTarget {
     });
   }
 
-  // ---- §6 Command --------------------------------------------------------
+  // ---- Command --------------------------------------------------------
 
   async followOutput(): Promise<OutputSubscription> {
     this.#require(COMMAND_PERMISSIONS.followOutput);
@@ -215,7 +204,7 @@ export class CommandTarget {
     return await this.inspect();
   }
 
-  /** §6, §9.4. §8.7: "`cancel` is a write." */
+  /** Cancel a command using the ref's fencing generation. */
   async cancel(operationId: string): Promise<CommandInfo> {
     this.#require(COMMAND_PERMISSIONS.cancel);
     return this.#requireCommands().cancel({
@@ -240,8 +229,7 @@ export class CommandTarget {
   async inspect(): Promise<CommandInfo> {
     this.#require(COMMAND_PERMISSIONS.inspect);
     const row = requireCommandRow(this.#ctx.journal.db, this.#state.commandId);
-    // Defence in depth: the ref named this session, so the row must too
-    // (§6 [R1-2]). A mismatch means the journal moved under us.
+    // Defence in depth: the ref named this session, so the row must too.
     if (row.session_id !== this.#state.sessionId) {
       throw failure(createSandboxdError("invalid-reference"), {
         internalReason: "command-session-mismatch",

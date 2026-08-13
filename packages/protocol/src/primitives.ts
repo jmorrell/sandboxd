@@ -19,17 +19,6 @@ export const GIB = 1024 * 1024 * 1024;
 // Pure string helpers
 // --------------------------------------------------------------------------
 
-/**
- * UTF-8 byte length of a JS string, computed without `TextEncoder` so the
- * package stays free of host globals.
- *
- * SPEC.md §9.1 states argv/env bounds in bytes ("each arg <= 8 KiB"), not
- * characters, so every size bound in this package that the spec expresses in
- * bytes is measured with this function rather than `String.length`.
- *
- * A lone surrogate counts as 3 bytes, matching the U+FFFD replacement that
- * every conforming UTF-8 encoder emits for it.
- */
 export function utf8ByteLength(value: string): number {
   let bytes = 0;
   for (let i = 0; i < value.length; i += 1) {
@@ -53,7 +42,6 @@ export function utf8ByteLength(value: string): number {
   return bytes;
 }
 
-/** True when the string contains a NUL (`U+0000`). SPEC.md §9.1. */
 export function containsNul(value: string): boolean {
   return value.includes("\u0000");
 }
@@ -67,18 +55,6 @@ export function containsControlCharacter(value: string): boolean {
   return false;
 }
 
-/**
- * Lexically normalize an absolute POSIX path.
- *
- * Returns `null` when the input is not absolute or contains any `..` segment.
- * SPEC.md §9.1 requires cwd to be "lexically normalized" and to resolve to
- * `/workspace` or below; the daemon additionally re-resolves in-guest with
- * symlink-escape rejection immediately before exec.
- *
- * Judgment call: `..` is rejected outright rather than resolved, so that a
- * path can never *appear* to stay inside the workspace by traversing out and
- * back (`/workspace/../workspace`). Rejection is strictly more conservative.
- */
 export function normalizeAbsolutePath(path: string): string | null {
   if (!path.startsWith("/")) return null;
   const segments: string[] = [];
@@ -90,7 +66,6 @@ export function normalizeAbsolutePath(path: string): string | null {
   return `/${segments.join("/")}`;
 }
 
-/** The guest workspace root. SPEC.md §10.1. */
 export const WORKSPACE_ROOT = "/workspace";
 
 /**
@@ -109,7 +84,6 @@ export function isWithinWorkspace(path: string): boolean {
 // Numeric schemas
 // --------------------------------------------------------------------------
 
-/** Non-negative safe integer. SPEC.md §6.3 ("byte sizes are safe integers"). */
 export const NonNegativeIntSchema = z.int().min(0);
 
 /** Positive safe integer (>= 1). */
@@ -121,10 +95,6 @@ export const ByteSizeSchema = z.int().min(0);
 /** Epoch milliseconds. Non-negative safe integer. */
 export const EpochMillisSchema = z.int().min(0);
 
-/**
- * A daemon-assigned event sequence number. SPEC.md §6 key rules: contiguous,
- * starting at 1.
- */
 export const SequenceSchema = z.int().min(1);
 
 /**
@@ -133,7 +103,6 @@ export const SequenceSchema = z.int().min(1);
  */
 export const SequenceCursorSchema = z.int().min(0);
 
-/** Lowercase hex SHA-256 digest. SPEC.md §10.2, §10.3. */
 export const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/u, {
   error: "must be a 64-character lowercase hex SHA-256 digest",
 });

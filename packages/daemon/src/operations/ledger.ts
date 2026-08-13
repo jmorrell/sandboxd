@@ -1,22 +1,3 @@
-/**
- * `operation_ledger` maintenance. SPEC.md §8.2 [rev-6], §13.
- *
- * §8.2: "Idempotency outlives artifact retention [rev-6]: when operation rows
- * and artifacts are pruned at `retentionDays`, a compact `operation_ledger`
- * row (owner, operationId, kind, session, params hash, terminal outcome) is
- * retained for `ledgerRetentionDays` (default 90). Replaying an operation
- * whose artifacts are gone returns its recorded terminal outcome with
- * `details.artifactsExpired: true` — it never re-executes; a params mismatch
- * is still `operation-conflict`. Only after ledger expiry may an operation ID
- * be reused."
- *
- * §13: "command spools and journal rows tombstoned and deleted after
- * `retentionDays` (default 7) ... `operation_ledger` rows outlive every other
- * artifact (`ledgerRetentionDays`, default 90)".
- *
- * The replay side of this contract lives in `envelope.ts`; this module owns
- * the transition (operation row → ledger row) and the ledger's own expiry.
- */
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -25,20 +6,12 @@ import type { TerminalOperationState } from "@sandboxd/protocol";
 import type { Clock } from "../clock.js";
 import type { Journal } from "../journal/db.js";
 
-/** §13: "deleted after `retentionDays` (default 7)". */
 export const DEFAULT_RETENTION_DAYS = 7;
 
-/** §8.2 [rev-6] / §13: "`ledgerRetentionDays`, default 90". */
 export const DEFAULT_LEDGER_RETENTION_DAYS = 90;
 
 export const DAY_MS = 86_400_000;
 
-/**
- * Rough per-row cost fed to the prune accounting of §8.1 [rev-8]. The exact
- * figure does not matter — the accounting only decides *when* to run a
- * TRUNCATE checkpoint plus `PRAGMA incremental_vacuum`, and it also consults
- * SQLite's own freelist.
- */
 const OPERATION_ROW_OVERHEAD_BYTES = 192;
 
 export interface PruneOperationsOptions {
@@ -55,7 +28,6 @@ export interface PruneOperationsResult {
   readonly ledgerPruned: number;
   /** Bytes reported to the journal's prune accounting. */
   readonly freedBytes: number;
-  /** Whether the §8.1 compaction ran as a result. */
   readonly compacted: boolean;
 }
 
@@ -119,21 +91,6 @@ export function recordLedgerRow(
   );
 }
 
-/**
- * Prune terminal operation rows into ledger rows, then expire ledger rows.
- *
- * Non-terminal (`accepted`/`running`) operation rows are never pruned: they
- * are §8.4's recovery input, and archiving one would assert a terminal outcome
- * that was never reached.
- *
- * **Judgment call (flagged).** §8.1 gives `operation_ledger` a `created_at`
- * column without saying whose instant it records. It carries the *operation's*
- * `created_at` here, so `ledgerRetentionDays` measures the age of the
- * operation id — matching §8.2's "Only after ledger expiry may an operation ID
- * be reused". A consequence: `ledgerRetentionDays` must exceed
- * `retentionDays`, or a row would be archived and immediately expired; the
- * defaults (90 vs 7) satisfy that and the function does not enforce it.
- */
 export function pruneOperations(
   journal: Journal,
   clock: Clock,

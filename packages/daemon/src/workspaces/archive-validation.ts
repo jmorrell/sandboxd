@@ -276,9 +276,9 @@ export function validateWorkspaceArchive(
     const dataEnd = dataStart + padded(size);
     if (dataEnd < dataStart || dataEnd > tar.byteLength) fail("malformed-archive");
 
-    // Extended metadata can override paths, types, and sizes. The first PoC
-    // accepts the portable ustar subset instead of trying to duplicate every
-    // extractor's PAX/GNU interpretation.
+    // Extended metadata can override paths, types, and sizes. Accept only the
+    // portable ustar subset instead of duplicating every extractor's PAX/GNU
+    // interpretation.
     if (type === "x" || type === "g" || type === "L" || type === "K") {
       fail("unsupported-format");
     }

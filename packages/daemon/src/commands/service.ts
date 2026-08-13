@@ -1,5 +1,5 @@
 /**
- * The command runtime. SPEC.md §9 in full, §8.3, §8.4 pass 2.
+ * The command runtime.
  *
  * User commands are detached managed jobs. Short backend calls install and
  * launch a fixed guest runner, read its atomic state and immutable output
@@ -8,20 +8,20 @@
  *
  * ## The two truths this module exists to keep
  *
- * - **§9.3 terminal truth.** "Exactly one transaction commits: the terminal
- *   `exit`/`error` event, the command's terminal state + `ended_at` +
- *   `exit_code`/`reason_code`, and any dependent operation transition. Stream
- *   closure without a durably observed exit → `interrupted` (known cause) or
- *   `outcome-unknown`; **never inferred success**." No path here writes a
- *   terminal state outside `CommandSpool.commitTerminal`.
- * - **§9.4 honesty.** A command becomes terminal only after a valid runner
+ * - **Terminal truth.** One transaction commits the terminal event, command
+ *   state and timestamps, exit or reason code, and any dependent operation
+ *   transition. Stream closure without a durably observed exit becomes
+ *   `interrupted` for a known cause or `outcome-unknown`, never inferred
+ *   success. No path writes a terminal state outside
+ *   `CommandSpool.commitTerminal`.
+ * - **Settlement honesty.** A command becomes terminal only after a valid runner
  *   snapshot reports its result, or after the runner itself is confirmed
  *   gone. Signaling alone is never treated as proof of death.
  *
- * ## In-memory runtime state (§3 F1/F2)
+ * ## In-memory runtime state
  *
  * Poll cursors and timers exist only in this process. A daemon restart kills
- * the local VM, and recovery terminalizes non-settled commands (§8.4 pass 2).
+ * the local VM, and recovery terminalizes non-settled commands.
  */
 
 import type { DatabaseSync } from "node:sqlite";
@@ -96,10 +96,10 @@ import type { TerminalEvent } from "./spool.js";
 import { CommandSpool } from "./spool.js";
 
 // --------------------------------------------------------------------------
-// Bounds (§9.6) and vocabulary
+// Bounds and vocabulary
 // --------------------------------------------------------------------------
 
-/** §9.6: "<= 8 concurrent running commands" per sandbox. */
+/** Maximum concurrent running commands per sandbox. */
 export const MAX_RUNNING_COMMANDS = 8;
 /** The local smolmachines SDK permits only one active machine operation. */
 export const SMOL_LOCAL_MAX_RUNNING_COMMANDS = MAX_RUNNING_COMMANDS;
@@ -108,25 +108,24 @@ export function maxConcurrentCommands(backend: Pick<SandboxBackend, "id">): numb
   return backend.id === "smol-local" ? SMOL_LOCAL_MAX_RUNNING_COMMANDS : MAX_RUNNING_COMMANDS;
 }
 
-/** §9.6: "<= 100 commands/hour" per sandbox. */
+/** Maximum command starts per sandbox in a rolling hour. */
 export const MAX_COMMANDS_PER_HOUR = 100;
 export const COMMANDS_PER_HOUR_WINDOW_MS = 3_600_000;
 
-/** §9.4: "SIGTERM, 5 s, SIGKILL". */
+/** Grace period between SIGTERM and SIGKILL. */
 export const SIGTERM_GRACE_MS = 5_000;
 
-/** §6: milestone one issues `command.read|command.cancel` command refs. */
+/** Authority granted to command references. */
 export const COMMAND_REF_POLICY: readonly Permission[] = Object.freeze([
   "command.read",
   "command.cancel",
 ]);
 
 /**
- * §9.4/§9.3: which terminal state a settled cancellation commits, per cause.
+ * Terminal state committed for a settled cancellation, keyed by cause.
  *
- * `stop` is `interrupted`/`guest-stop` because §9.4 says so in as many words:
- * "commands whose streams end without exit events become `interrupted`
- * (`guest-stop`)". `destroy` follows `user`: the caller asked for the sandbox
+ * `stop` is `interrupted`/`guest-stop` because the command was expected to
+ * continue but its guest stopped. `destroy` follows `user`: the caller asked for the sandbox
  * to go away and the command went with it, which is a cancellation, not an
  * interruption of work that was expected to continue.
  */
@@ -152,7 +151,7 @@ export interface ExecCommandRequest {
 
 export interface StartedCommandRecord {
   readonly commandId: string;
-  /** §8.6 command ref, `command.read|command.cancel` (§6). */
+  /** Command reference carrying `command.read|command.cancel`. */
   readonly commandRef: string;
   readonly info: CommandInfo;
 }
@@ -165,7 +164,7 @@ export interface CancelCommandRequest {
   readonly fencingGeneration: number;
 }
 
-/** What `SandboxService` needs from the runtime for §9.4's stop-order. */
+/** The command-runtime operation needed by sandbox stop and destroy. */
 export interface CommandRuntime {
   settleCommands(sessionId: string, cause: "stop" | "destroy"): Promise<SettleResult>;
 }
@@ -173,9 +172,9 @@ export interface CommandRuntime {
 export interface SettleResult {
   /** True when every command reached a terminal state. */
   readonly settled: boolean;
-  /** Commands still holding a live stream (§9.4's honest failure). */
+  /** Commands that have not reached a terminal state. */
   readonly live: readonly string[];
-  /** Whether this attempt used SIGKILL from the start (§9.4 escalation). */
+  /** Whether this attempt used SIGKILL from the start. */
   readonly escalated: boolean;
 }
 
@@ -271,7 +270,7 @@ export class CommandService implements CommandRuntime {
   }
 
   // ------------------------------------------------------------------------
-  // exec (§9.1, §9.2, §9.6)
+  // exec
   // ------------------------------------------------------------------------
 
   async exec(request: ExecCommandRequest): Promise<StartedCommandRecord> {
@@ -317,7 +316,7 @@ export class CommandService implements CommandRuntime {
       kind: "exec",
       sessionId: request.sessionId,
       fencingGeneration: request.fencingGeneration,
-      // §8.1 [rev-8]: env *values* are covered by this hash and never stored.
+      // Environment values participate in idempotency but are never stored.
       params: { argv: req.argv, cwd, env: req.env ?? {}, timeoutSeconds },
       admit: (ctx) => {
         const sandbox = requireSandboxRow(ctx.db, request.sessionId);
@@ -341,7 +340,7 @@ export class CommandService implements CommandRuntime {
           },
           links: linksToMainSpan(),
         }, activeRpcSessionContext() ?? ROOT_CONTEXT);
-        // §9.2: "The command journals as `accepted`, then launches".
+        // Journal the command as accepted before launching it.
         ctx.db
           .prepare(
             `INSERT INTO commands (command_id, session_id, operation_id, argv_json, cwd,
@@ -356,7 +355,7 @@ export class CommandService implements CommandRuntime {
             req.operationId,
             JSON.stringify(req.argv),
             cwd,
-            // §8.1 [rev-8]: names only; values live in daemon memory only.
+            // Persist names only; values remain in daemon memory.
             JSON.stringify(envNames(req.env)),
             timeoutSeconds,
             ctx.now,
@@ -375,9 +374,8 @@ export class CommandService implements CommandRuntime {
         return { commandId };
       },
       resolve: (ctx) => {
-        // §9.2: "marks the command `running` only after the handshake line
-        // arrives"; §9.3: the exec operation succeeds once identity + launch
-        // are durable.
+        // Mark the command running only after its handshake arrives. Resolve
+        // the operation once identity and launch are durable.
         ctx.db
           .prepare(`UPDATE commands SET state = 'running', started_at = ? WHERE command_id = ?`)
           .run(ctx.now, commandId);
@@ -405,10 +403,9 @@ export class CommandService implements CommandRuntime {
         };
       },
       compensate: (ctx) => {
-        // §9.2: "if the stream ends before the handshake, the command is
-        // `failed` (`launch-failed`), never `outcome-unknown`." The command's
-        // terminal row and the operation's failure land in this one
-        // transaction (§9.3).
+        // A stream ending before the handshake is a definite launch failure,
+        // not an unknown outcome. Commit the command terminal row and operation
+        // failure in one transaction.
         commitTerminalRow(ctx.db, {
           commandId,
           state: "failed",
@@ -423,10 +420,9 @@ export class CommandService implements CommandRuntime {
         }, true);
       },
       materialize: (record, ctx) =>
-        // §8.2 [R2-12] + the step-3 descriptor rule: the replay ref carries the
-        // policy and generation recorded at first execution, so replaying an
-        // old operationId after a fence advance cannot resurrect
-        // `command.cancel` (a write, §8.7).
+        // A replay reference carries the policy and generation recorded at the
+        // first execution, so replaying an operation after a fence advance
+        // cannot resurrect cancellation authority.
         ctx.journal.withTx((db) => {
           const descriptor = readCommandDescriptor(record);
           const row = requireCommandRow(db, descriptor.commandId);
@@ -467,7 +463,7 @@ export class CommandService implements CommandRuntime {
     return outcome.value;
   }
 
-  /** §9.6: "<= 8 concurrent running commands ... <= 100 commands/hour". */
+  /** Enforce concurrent and rolling-hour command limits. */
   #assertCommandBudget(db: DatabaseSync, sessionId: string, now: number): void {
     const running = db
       .prepare(
@@ -494,7 +490,7 @@ export class CommandService implements CommandRuntime {
   }
 
   // ------------------------------------------------------------------------
-  // §9.2 launch handshake
+  // Launch handshake
   // ------------------------------------------------------------------------
 
   async #launch(spec: {
@@ -704,11 +700,10 @@ export class CommandService implements CommandRuntime {
     this.#schedulePoll(live, delay, resolveTerminal);
   }
 
-  /** §9.3's single terminal transaction. */
+  /** Commit a command's terminal truth in one transaction. */
   #commitTerminal(live: LiveCommand, state: Extract<JobState, { state: "terminal" }>): void {
-    // A pump can outlive the journal at shutdown (§3 F1: the daemon dying is
-    // the normal end of every command). There is nothing to record then —
-    // §8.4 pass 2 terminalizes the row on the next start.
+    // A pump can outlive the journal during shutdown. There is nothing left to
+    // record then; recovery terminalizes the row on the next start.
     if (this.#closed || this.#journal.closed) return;
     const row = this.#journal.queryOne<{ state: string }>(
       `SELECT state FROM commands WHERE command_id = ?`,
@@ -814,7 +809,7 @@ export class CommandService implements CommandRuntime {
   }
 
   // ------------------------------------------------------------------------
-  // §9.4 cancellation
+  // Cancellation
   // ------------------------------------------------------------------------
 
   async cancel(request: CancelCommandRequest): Promise<CommandInfo> {
@@ -856,19 +851,17 @@ export class CommandService implements CommandRuntime {
   }
 
   /**
-   * §9.4's escalation: "SIGTERM, 5 s, SIGKILL, via SDK exec with argv (never
-   * shell interpolation) ... `canceled` is committed only when the held stream
-   * settles."
+   * Escalate from SIGTERM to SIGKILL through an argv-only guest command.
    *
    * Returns when the command has settled or the bounded wait elapsed. It never
    * claims more than it achieved: an unsettled stream leaves the command in
-   * `cancel_requested`, which is exactly what §9.4 requires.
+   * `cancel_requested`.
    */
   async #escalate(live: LiveCommand, killImmediately: boolean): Promise<boolean> {
     await this.#writeCancel(live);
     const pgid = await this.#readPgid(live);
     if (pgid === null) {
-      // §9.4: "If signaling fails ... the command stays `cancel_requested`."
+      // Signaling failure leaves the command truthfully `cancel_requested`.
       return await this.#waitForTerminal(live, this.#config.stopSettleTimeoutMs);
     }
 
@@ -922,12 +915,12 @@ export class CommandService implements CommandRuntime {
 
   async #signal(live: LiveCommand, pgid: number, signal: "TERM" | "KILL"): Promise<void> {
     try {
-      // §9.4: through an exec with argv, so the path is identical on a real
+      // Signal through an argv-only guest command, so the path matches a real
       // guest — never a host `kill(2)` the daemon could only reach in the fake.
       const handle = this.#backend.machineHandle(live.machineName);
       await handle.exec(buildKillArgv(pgid, signal), { timeoutSeconds: 10 });
     } catch {
-      // §9.4: signalling failure is not an error the caller can act on; the
+      // Signalling failure is not an error the caller can act on; the
       // command's state stays truthful.
     }
   }
@@ -946,7 +939,7 @@ export class CommandService implements CommandRuntime {
   }
 
   // ------------------------------------------------------------------------
-  // §9.4 timeouts [rev-3]
+  // Timeouts
   // ------------------------------------------------------------------------
 
   async #onTimeout(live: LiveCommand): Promise<void> {
@@ -968,7 +961,7 @@ export class CommandService implements CommandRuntime {
   }
 
   // ------------------------------------------------------------------------
-  // §9.4 stop-order
+  // Stop ordering
   // ------------------------------------------------------------------------
 
   /**
@@ -1054,8 +1047,8 @@ function markCancelRequested(db: DatabaseSync, commandId: string, cause: CancelC
 
 /**
  * Write a command's terminal row and state inside a caller-provided
- * transaction — the launch-failure path, where §9.3's "exactly one
- * transaction" is the operation envelope's own compensating transaction.
+ * transaction. The launch-failure path uses the operation envelope's
+ * compensating transaction for this atomic write.
  */
 export function commitTerminalRow(
   db: DatabaseSync,

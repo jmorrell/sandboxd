@@ -1,20 +1,9 @@
+
 /**
- * The daemon assembly. SPEC.md §5, §8.4, §12.
- *
- * Startup order is not arbitrary — §8.4 requires reconciliation to run before
- * the daemon serves anything:
- *
- * 1. state root (0700) and journal (§8.1);
- * 2. dev grant (§12), created on first start;
- * 3. backend construction;
- * 4. **`Reconciler.run()`** — every repair lands before a client can observe
- *    an unreconciled state (§8.4);
- * 5. capability object built and validated (§6.4);
- * 6. RPC listener accepts connections (§6.2).
- *
- * Everything is constructor-injected, so a test assembles the same daemon with
- * a `TestClock` and a `TestFaultInjector` (§5) and drives it over a real
- * socket.
+ * Daemon assembly and process entrypoint. Startup opens durable state,
+ * constructs services, reconciles recovery state, starts maintenance, and
+ * only then exposes RPC. Tests inject clocks, faults, listeners and backends
+ * into this same assembly.
  */
 
 import { writeFileSync } from "node:fs";
@@ -57,7 +46,6 @@ import {
 import type { TelemetryRuntime } from "./telemetry/index.js";
 import { startTelemetryFromEnvironment } from "./telemetry/runtime.js";
 
-/** §6.2: the default listener path inside the state root. */
 export const RPC_SOCKET_FILENAME = "rpc.sock";
 export { PINNED_IMAGE_PATTERN } from "./images/reference.js";
 
@@ -70,12 +58,11 @@ export type BackendKind = "fake" | "smol-local";
 export interface DaemonOptions {
   readonly config: DaemonConfig;
   readonly backendKind?: BackendKind;
-  /** Supply a backend directly (tests, or a future smol adapter). */
+  /** Supply a backend directly, primarily for tests. */
   readonly backend?: SandboxBackend;
   readonly clock?: Clock;
   readonly faults?: FaultInjector;
   readonly listen?: RpcListen;
-  /** Skip §8.4 reconciliation. Tests only; never in production. */
   readonly skipRecovery?: boolean;
   /** SDK lifetime handle. The OpenTelemetry API itself remains the code-facing seam. */
   readonly telemetryRuntime?: TelemetryRuntime;
@@ -154,9 +141,6 @@ export function createDaemon(options: DaemonOptions): Daemon {
     },
   });
 
-  // §9: the command runtime. It depends on the journal and the backend, and
-  // the sandbox service depends on it only through `CommandRuntime` (§9.4's
-  // stop-order), so the cycle is broken by attaching it after construction.
   const spool = new CommandSpool({ journal, clock });
   const ids = new CryptoIdSource();
   const commands = new CommandService({
@@ -210,7 +194,6 @@ export function createDaemon(options: DaemonOptions): Daemon {
           "sandboxd.rpc.transport": listen.kind,
         },
       }, async (span) => {
-        // §8.4: reconciliation runs before anything can connect.
         if (options.skipRecovery !== true) {
           recovery = await new Reconciler({ journal, backend, clock, config, faults }).run();
         }
@@ -223,7 +206,6 @@ export function createDaemon(options: DaemonOptions): Daemon {
           commands,
           workspaces,
           clock,
-          // Validated here, so an incoherent claim fails startup (§6.4).
           capabilities: buildCapabilities(backend, config),
           grant,
         };
@@ -266,15 +248,6 @@ export function createDaemon(options: DaemonOptions): Daemon {
   return daemon;
 }
 
-/**
- * Process entrypoint: build a daemon from the environment, start it, and shut
- * down cleanly on SIGINT/SIGTERM.
- *
- * §3 F1 makes graceful shutdown a correctness matter, not a nicety: "Daemon
- * exit — clean or SIGKILL — kills every guest", so the journal must be closed
- * with every row telling the truth, and recovery (§8.4) picks up whatever was
- * in flight on the next start.
- */
 export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
   const stateRoot =
     process.env["SANDBOXD_STATE_ROOT"] ??
@@ -322,14 +295,6 @@ export async function runDaemon(argv: readonly string[] = []): Promise<Daemon> {
   return daemon;
 }
 
-/**
- * Materialize the §9.2 shim inside a machine and return the path the backend's
- * exec will see.
- *
- * Idempotent and cheap: the text is fixed (`SHIM_TEXT`), so rewriting it before
- * every launch costs one small write and removes any question of a machine
- * created by an older daemon holding a stale shim.
- */
 export function installShim(backend: SandboxBackend, machineName: string): string {
   const prefix = backend.guestPathPrefix(machineName);
   if (prefix === null) {

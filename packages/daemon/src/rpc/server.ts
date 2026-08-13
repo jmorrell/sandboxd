@@ -1,39 +1,3 @@
-/**
- * The RPC listener. SPEC.md §6.2 [R1-7, R1-8], §12.
- *
- * "Default listener: **Unix socket** `~/.local/state/sandboxd/rpc.sock` in a
- * `0700` directory (Node `http.Server` + `ws` on the socket). Optional TCP
- * mode binds `127.0.0.1:7411` only — non-loopback addresses are a startup
- * error — and rejects any WebSocket upgrade or request bearing an `Origin`
- * header (no browser clients).
- *
- * Limits: <= 16 concurrent connections, <= 32 in-flight calls per connection,
- * <= 1 MiB per RPC message (workspace streams excluded, bounded separately),
- * <= 8 concurrent workspace/checkpoint transfers globally, per-connection
- * `authenticate` failures rate-limited (5, then 30 s lockout)."
- *
- * ## What is enforced where
- *
- * | §6.2 limit | Enforced by |
- * |---|---|
- * | <= 1 MiB per message | `ws` `maxPayload` **and** Cap'n Web `limits.maxMessageSize` |
- * | <= 16 connections | this module, at upgrade time |
- * | Origin rejection, loopback-only TCP | this module, at upgrade/request time |
- * | 5 auth failures then 30 s | `AuthRateLimiter`, one per connection |
- * | <= 32 in-flight calls per connection | `CallLimiter`, one per connection, enforced in `guard()` |
- * | <= 8 concurrent transfers | deferred with the transfer path (step 6) |
- *
- * The in-flight bound counts calls whose method body is **executing**: `guard()`
- * claims a slot before the body runs and releases it in a `finally`, and the
- * excess is refused with `limit-exceeded` (`details.limit`) without the body
- * ever running. It deliberately does not count frames a peer has pipelined
- * but that Cap'n Web has not yet dispatched — that queue is internal to the
- * library — and it does not need to: the 1 MiB message cap bounds how much a
- * peer can pipeline at once, while the resource actually at stake (concurrent
- * daemon work, each unit of which may hold a session mutex, a SQLite
- * transaction or a backend call) is exactly what is counted.
- */
-
 import { createServer } from "node:http";
 import type { IncomingMessage, Server } from "node:http";
 import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
@@ -53,13 +17,13 @@ import type { RpcContext, RpcConnectionState } from "./targets.js";
 import { AuthRateLimiter, BootstrapTarget } from "./targets.js";
 import { sanitizeOutgoingError } from "./wire-errors.js";
 
-/** §6.2: "<= 16 concurrent connections". */
+/** Default maximum number of concurrent connections. */
 export const MAX_CONNECTIONS = 16;
 
-/** §6.2: "<= 1 MiB per RPC message". */
+/** Default maximum Cap'n Web message size. */
 export const MAX_MESSAGE_BYTES = 1 * MIB;
 
-/** §6.2: the optional TCP mode binds this port on loopback only. */
+/** Default port for the optional loopback-only TCP listener. */
 export const TCP_PORT = 7411;
 export const LOOPBACK_HOSTS: readonly string[] = ["127.0.0.1"];
 
@@ -88,7 +52,7 @@ export interface RpcServerHandle {
   close(): Promise<void>;
 }
 
-/** Startup errors are plain `Error`s: nothing is on the wire yet (§6.1). */
+/** Startup errors are plain `Error`s: nothing is on the wire yet. */
 class RpcStartupError extends Error {
   constructor(message: string) {
     super(message);
@@ -97,7 +61,7 @@ class RpcStartupError extends Error {
 }
 
 /**
- * §6.2: "non-loopback addresses are a startup error". Checked before any
+ * Non-loopback addresses are a startup error. Checked before any
  * socket exists, so a misconfigured daemon never listens at all rather than
  * listening and hoping nothing connects.
  */
@@ -110,13 +74,9 @@ export function assertLoopbackHost(host: string): void {
 }
 
 /**
- * §6.2: "rejects any WebSocket upgrade or request bearing an `Origin` header
- * (no browser clients)".
- *
- * Applied in **both** transport modes. §6.2 attaches the rule to the TCP
- * paragraph, but an `Origin` header means a browser is driving the request and
- * no browser can reach a Unix socket legitimately, so refusing it everywhere
- * costs nothing and removes a mode-dependent security property. Flagged.
+ * Reject requests bearing an `Origin` header in both transport modes. An
+ * `Origin` means a browser is driving the request, and browsers are not
+ * supported clients.
  */
 function hasOrigin(request: IncomingMessage): boolean {
   return request.headers.origin !== undefined;
@@ -131,8 +91,8 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
   }
 
   const httpServer = createServer((request, response) => {
-    // A plain HTTP request is never part of the protocol (§6.2: WebSocket
-    // only, and HTTP batch is cut per §4).
+    // A plain HTTP request is never part of the protocol (: WebSocket
+    // only, and HTTP batch is cut per ).
     response.writeHead(hasOrigin(request) ? 403 : 426, { connection: "close" });
     response.end();
   });
@@ -162,7 +122,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
     }
     sockets.add(socket);
 
-    // §6.2 state that belongs to this connection and no other.
+    // state that belongs to this connection and no other.
     const connection: RpcConnectionState = {
       auth: new AuthRateLimiter(options.clock),
       calls: new CallLimiter(options.maxInFlightCalls ?? MAX_IN_FLIGHT_CALLS),
@@ -190,7 +150,7 @@ export async function startRpcServer(options: RpcServerOptions): Promise<RpcServ
       new BootstrapTarget(options.context, connection),
       {
         limits: { maxMessageSize: maxMessageBytes },
-        // §6.1's single gate: applied to every error Cap'n Web serializes,
+        // single gate: applied to every error Cap'n Web serializes,
         // including ones no method body produced.
         onSendError: sanitizeOutgoingError,
       },
@@ -245,7 +205,7 @@ async function listen(server: Server, target: RpcListen): Promise<string> {
         resolve();
       });
     });
-    // §8.1 [R1-11]: files in the state root are 0600. The 0700 directory
+    // Files in the state root are 0600. The 0700 directory
     // already excludes other users; tightening the socket too means a
     // mis-moded state root does not silently widen the listener.
     try {
@@ -274,14 +234,14 @@ async function listen(server: Server, target: RpcListen): Promise<string> {
 }
 
 /**
- * §6.2/§8.1: the socket lives in a `0700` directory. A stale socket file from
+ * The socket lives in a `0700` directory. A stale socket file from
  * a crashed daemon is removed first.
  *
- * **Single-daemon assumption (§8.1: "single daemon writer").** Unlinking a
+ * **Single-daemon assumption.** Unlinking a
  * stale socket would steal the listener from a *live* second daemon, so this
  * is safe only because one daemon owns the state root. The journal is the real
  * interlock: a second daemon would have to open the same SQLite file, and
- * §8.1 already declares that unsupported. A `flock`-style guard file would
+ * already declares that unsupported. A `flock`-style guard file would
  * make the assumption enforceable rather than documented; noted as an open
  * item.
  */

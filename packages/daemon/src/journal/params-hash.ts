@@ -1,26 +1,3 @@
-/**
- * Canonical parameter hashing for operation idempotency.
- *
- * SPEC.md §8.2: "Acceptance inserts the operation row — `(owner_id,
- * operation_id)` key; recorded `kind`, `session_id`, `fencing_generation`,
- * canonical `params_hash` — in the same transaction as the mutation's first
- * state transition. Replay matching all recorded fields returns the recorded
- * result; any mismatch → `operation-conflict`."
- *
- * ## The env-value invariant (§8.1 [rev-8])
- *
- * "Environment *values* are never persisted: the journal stores env names and
- * the canonical params hash (which covers the values); values live only in
- * daemon memory during launch."
- *
- * This module is the *only* code that is allowed to see env values, and it
- * never returns anything but a digest. The rest of the durability core is
- * built so that the invariant holds structurally rather than by discipline:
- * the operation envelope takes the caller's full `params`, immediately reduces
- * them to {@link hashParams}'s 64-hex digest, and never stores or forwards the
- * object. Callers that need a *persistable* projection of exec parameters use
- * {@link envNames}, which discards values by construction.
- */
 
 import { createHash } from "node:crypto";
 
@@ -28,12 +5,6 @@ import { createSandboxdError } from "@sandboxd/protocol";
 
 import { failure } from "../errors.js";
 
-/**
- * Tag used to encode binary payloads inside canonical JSON. `Uint8Array` has
- * no JSON form, and SPEC.md §6.3 makes binary payloads `Uint8Array` on the
- * wire, so a reserved single-key object carries them unambiguously: a plain
- * object is rejected if it would collide (see below).
- */
 export const BYTES_TAG = "$u8";
 
 function reject(reason: string): never {
@@ -138,21 +109,10 @@ export function canonicalJson<T>(value: T): string {
   return encode(value, new Set<object>());
 }
 
-/**
- * The `params_hash` of §8.2: SHA-256 of {@link canonicalJson}, lowercase hex.
- *
- * The digest covers env *values* for exec operations; the journal never does
- * (§8.1). Callers therefore pass the full parameter object here and nothing
- * else — hashing is the only thing that touches values.
- */
 export function hashParams<T>(params: T): string {
   return createHash("sha256").update(canonicalJson(params), "utf8").digest("hex");
 }
 
-/**
- * The persistable projection of an environment map: sorted names, no values.
- * Feeds `commands.env_names_json` (§8.1) in a later step.
- */
 export function envNames(env: Readonly<Record<string, string>> | undefined): string[] {
   if (env === undefined) return [];
   return Object.keys(env).sort();

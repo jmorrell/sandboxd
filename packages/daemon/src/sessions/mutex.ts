@@ -1,14 +1,6 @@
 /**
- * The per-session operation mutex. SPEC.md §8.3 [R2-1, R2-10].
- *
- * "Each session has one daemon-side async mutex. Every external effect
- * (`Machine.*` call, workspace/checkpoint filesystem work) runs inside a
- * three-phase envelope executed under that mutex ... Fence advancement
- * acquires the same mutex: admitted operations finish; later calls from the
- * old generation fail at admit, before any effect. ... Incompatible operations
- * (exec vs. import vs. lifecycle) serialize on the same mutex; commands run
- * concurrently after launch, but their launch and terminal transactions go
- * through it."
+ * The per-session operation mutex serializes lifecycle, workspace, checkpoint,
+ * command-launch, and fencing effects. Commands run concurrently after launch.
  *
  * Acquisition is strictly FIFO: waiters chain onto the previous holder's
  * release, so an operation can never be starved by later arrivals. Different

@@ -4,7 +4,7 @@
     "rootDir": "src",
     "outDir": "dist",
     "types": [],
-    // DOM is present for TYPES ONLY: SPEC.md §6 types the workspace transfer
+    // DOM is present for TYPES ONLY: the protocol contract types the workspace transfer
     // and event-stream signatures as `ReadableStream<Uint8Array>` /
     // `ReadableStream<CommandEvent>`, and `types: []` leaves no other
     // declaration of it. Nothing in src/ touches a DOM API at runtime — this

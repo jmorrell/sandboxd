@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** `sandboxd-admin` dev CLI. SPEC.md §8.7. */
+/** Development CLI for local sandboxd administration. */
 import { main } from "../admin.js";
 
 await main();

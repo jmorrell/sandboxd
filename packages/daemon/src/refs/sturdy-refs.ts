@@ -1,32 +1,13 @@
 /**
- * Sturdy references. SPEC.md §8.6, §6.1 [R1-1, R1-12], §13.
+ * Sturdy references are bearer secrets stored only as SHA-256 hashes together
+ * with their owner, target, policy, fencing generation, expiry, and revocation
+ * metadata. Malformed, unknown, wrong-owner, revoked, expired, and corrupt
+ * references all produce the same `invalid-reference` wire error so references
+ * cannot be used as an oracle. Internal reasons remain daemon-private.
  *
- * "`sr_<base64url(32 bytes)>`; stored as SHA-256 hash with owner, kind,
- * policy, fencing generation, expiry, revocation. `revoked_at` means
- * **complete invalidation** [rev-1] — set only when the sandbox reaches
- * `destroyed` (write-capable refs), at retention expiry (read-capable refs),
- * or by explicit full revocation; it is never used to express partial loss of
- * write authority, which is always dynamic (generation comparison at admit,
- * §8.7). Restore constructs a fresh attenuated target after validating hash →
- * owner → revocation → expiry; all failures are `invalid-reference` [R1-1].
- * ... Refs never appear in logs beyond a 6-char hash prefix."
- *
- * ## The uniform failure
- *
- * Every reason a ref can be unusable — malformed, unknown, wrong owner,
- * revoked, expired — produces a byte-identical `invalid-reference` wire error.
- * That is §6.1 [R1-12] and §6's key rule verbatim ("Every restore failure —
- * unknown, malformed, wrong owner, expired, revoked — returns the single error
- * `invalid-reference`"), and it is what stops a ref from being an oracle. The
- * *internal* reason differs per branch and stays inside the daemon.
- *
- * ## What is deliberately NOT a failure
- *
- * A stale fencing generation. §8.6: "A ref from an older fencing generation
- * restores *successfully* but attenuated to read-only permissions per §8.7 —
- * staleness is indistinguishable at restore time from a deliberately read-only
- * grant". {@link resolveRef} therefore returns the row with its *stored*
- * generation and policy; attenuation happens per call in `refs/permissions.ts`.
+ * Stale fencing generations still resolve; permission checks dynamically
+ * attenuate them to their read subset. Complete revocation is reserved for
+ * destroyed or expired sandboxes and explicit revocation.
  */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -43,7 +24,7 @@ import {
 
 import { SandboxdException, failure } from "../errors.js";
 
-/** §8.6: `sr_<base64url(32 bytes)>`. */
+/** Sturdy references use `sr_` followed by 32 base64url-encoded random bytes. */
 export const STURDY_REF_PREFIX = "sr_";
 export const STURDY_REF_SECRET_BYTES = 32;
 
@@ -52,7 +33,7 @@ export type RefKind = "session" | "command";
 /**
  * The single error every ref failure produces.
  *
- * The internal reason is daemon-private (§6.1) and never reaches the wire, so
+ * The internal reason is daemon-private and never reaches the wire, so
  * two calls that fail for different reasons are indistinguishable to a caller
  * byte for byte.
  */
@@ -72,8 +53,8 @@ export function refHash(refString: string): string {
 }
 
 /**
- * §6.1/§8.6: "grants and refs appear only as 6-char hash prefixes". Never log
- * a ref any other way.
+ * Return the only representation of a reference permitted in telemetry or
+ * logs: a six-character hash prefix.
  */
 export function refLogPrefix(refString: string): string {
   return refHash(refString).slice(0, REF_LOG_PREFIX_LENGTH);
@@ -96,11 +77,11 @@ export function generateRefSecret(): string {
 export interface MintRefRequest {
   readonly kind: RefKind;
   readonly sessionId: string;
-  /** Required for `kind: "command"`, forbidden for `kind: "session"` (§8.1). */
+  /** Required for command references and forbidden for session references. */
   readonly commandId?: string | null;
   readonly ownerId: string;
   readonly policy: PermissionPolicy;
-  /** §8.7: the generation this ref carries forever. */
+  /** The fencing generation captured when the reference is minted. */
   readonly fencingGeneration: number;
   /** `null` = no time-based expiry; revocation governs (see below). */
   readonly expiresAt?: number | null;
@@ -122,20 +103,13 @@ const INSERT_REF = `
 /**
  * Mint a sturdy ref, storing only its hash and metadata.
  *
- * Takes a `DatabaseSync` rather than a `Journal` precisely so it composes with
- * both halves of §8.2's capability-producing contract: the resolve
- * transaction, where "capability-producing operations (`create`, `exec`) commit
- * the resource row, the sturdy-ref row, and the operation result in one
- * transaction", and `materialize`'s own new transaction, where replay "mints a
- * fresh equivalent sturdy ref ... semantically equivalent, not byte-identical"
- * [R2-12].
+ * A `DatabaseSync` lets callers mint the reference in the same transaction as
+ * the target resource and operation result. Replayed capability-producing
+ * operations mint a fresh, semantically equivalent bearer secret.
  *
- * **Judgment call (flagged):** §8.6 lists `expires_at` but never says what a
- * session or command ref's expiry should be. Default `null` — no time-based
- * expiry — because §13 already governs a ref's lifetime through revocation
- * (write refs at `destroyed`, read refs at retention expiry) and giving a ref
- * an independent clock would create a fourth way for authority to lapse that
- * no spec sentence describes. Callers may still pass one.
+ * References default to no independent time-based expiry. Sandbox destruction,
+ * retention expiry, and explicit revocation govern their lifetime unless a
+ * caller supplies `expiresAt`.
  */
 export function mintRef(db: DatabaseSync, request: MintRefRequest): MintedRef {
   const policy = PermissionPolicySchema.parse(request.policy);
@@ -201,15 +175,14 @@ function ownerMatches(a: string, b: string): boolean {
 }
 
 /**
- * Validate a presented ref in the §8.6 order: **hash → owner → revocation →
- * expiry**. Every failure throws the same `invalid-reference`.
+ * Validate a presented reference in this order: hash, owner, revocation, then
+ * expiry. Every failure throws the same `invalid-reference`.
  *
  * The format pre-check comes first and is a pure length/charset test on an
  * opaque caller string. It leaks only "not a well-formed ref", which is the
- * same shape §12 mandates for the dev grant ("rejects any other length before
- * a fixed-size constant-time compare"). Past that point the lookup is by
- * digest, so no comparison is made against the secret itself, and the owner
- * check compares two equal-length digests in constant time.
+ * only whether the value has the public reference shape. Past that point the
+ * lookup is by digest, so no comparison is made against the secret itself, and
+ * the owner check compares two equal-length digests in constant time.
  */
 export function resolveRef(
   db: DatabaseSync,
@@ -249,22 +222,16 @@ export function resolveRef(
 }
 
 // --------------------------------------------------------------------------
-// Revocation (§8.5, §8.6 [rev-1], §13)
+// Revocation
 // --------------------------------------------------------------------------
 
 /**
  * Complete invalidation of every ref naming `sessionId`.
  *
- * §8.6 [rev-1] fixes exactly when this may be called: "set only when the
- * sandbox reaches `destroyed` (write-capable refs), at retention expiry
- * (read-capable refs), or by explicit full revocation".
- *
- * **It is deliberately not called at `destroying`.** §8.5 [R1-4, rev-1]: "That
- * state — checked at every admit under the session mutex — is what blocks all
- * other mutations (`invalid-state`) from that instant, which enforces R1-4's
- * 'revoke write authority before external teardown' without touching
- * `revoked_at`". The `destroying` window is closed by `assertAdmissible`, not
- * by revocation, so a replay of the same destroy still resolves its ref.
+ * This is called when a sandbox is destroyed, at retention expiry, or during
+ * explicit full revocation. It is not called while the sandbox is merely
+ * `destroying`: that lifecycle state blocks other mutations while allowing an
+ * idempotent destroy replay to resolve the same reference.
  *
  * Returns the number of refs newly revoked.
  */
@@ -278,7 +245,7 @@ export function revokeSessionRefs(db: DatabaseSync, sessionId: string, now: numb
   );
 }
 
-/** Explicit full revocation of a single ref (§8.6). */
+/** Explicitly revoke a single reference. */
 export function revokeRef(db: DatabaseSync, hash: string, now: number): boolean {
   return (
     Number(
@@ -289,7 +256,7 @@ export function revokeRef(db: DatabaseSync, hash: string, now: number): boolean 
   );
 }
 
-/** §8.4 pass 6 / §13: revoke refs whose own `expires_at` has passed. */
+/** Revoke references whose own `expires_at` timestamp has passed. */
 export function revokeExpiredRefs(db: DatabaseSync, now: number): number {
   return Number(
     db

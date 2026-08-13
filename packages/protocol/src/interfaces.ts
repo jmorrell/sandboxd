@@ -1,8 +1,8 @@
 /**
- * The capability interfaces, transcribed from SPEC.md §6.
+ * The public capability interfaces.
  *
- * These are pure TypeScript shapes: the concrete daemon targets extend
- * `RpcTarget` (§6), which lives in the daemon package, and every
+ * These are pure TypeScript shapes. Concrete daemon targets extend
+ * `RpcTarget`, and every
  * pass-by-value input crossing these boundaries is validated with the zod
  * schema of the same name before use.
  *
@@ -33,16 +33,13 @@ import type {
 /** A stream of raw archive bytes (`putWorkspace` / `getWorkspace`). */
 export type ArchiveStream = ReadableStream<Uint8Array>;
 
-/**
- * SPEC.md §6. The only ambient methods; everything else requires a live
- * capability.
- */
+/** The only ambient capability; everything else requires authentication. */
 export interface Bootstrap {
   authenticate(grant: string): Promise<SandboxControl>;
 }
 
 /**
- * SPEC.md §6. `restore` lives here, behind `authenticate` [R1-1]: a sturdy
+ * `restore` lives behind `authenticate`: a sturdy
  * ref alone is necessary but not sufficient — the restored target's stored
  * `owner_id` must equal the authenticated principal, and every restore
  * failure returns the single error `invalid-reference`.
@@ -50,7 +47,7 @@ export interface Bootstrap {
 export interface SandboxControl {
   create(req: CreateSandboxRequest): Promise<CreatedSandbox>;
   restore(ref: string): Promise<RestoredTarget>;
-  /** Static object; see §6.4. */
+  /** Static capability description validated when the daemon starts. */
   capabilities(): Promise<BackendCapabilities>;
 }
 
@@ -66,17 +63,16 @@ export interface StartedCommand {
   info: CommandInfo;
 }
 
-/** SPEC.md §6: discriminated, because refs are opaque to callers. */
+/** Discriminated because refs are opaque to callers. */
 export type RestoredTarget =
   | { kind: "session"; session: SandboxSession; info: SandboxInfo }
   | { kind: "command"; command: Command; info: CommandInfo };
 
-/** SPEC.md §6. */
 export interface SandboxSession {
   inspect(): Promise<SandboxInfo>;
   startCommand(req: ExecRequest): Promise<StartedCommand>;
   listCommands(): Promise<CommandInfo[]>;
-  /** Must belong to THIS session [R1-2]. */
+  /** The command must belong to this session. */
   command(commandId: string): Promise<Command>;
   putWorkspace(
     req: PutWorkspaceRequest,
@@ -89,12 +85,11 @@ export interface SandboxSession {
     checkpointId: string,
   ): Promise<WorkspaceRevision>;
   exposedPort(guestPort: 8787): Promise<ExposedPort>;
-  stop(operationId: string): Promise<void>;
-  start(operationId: string): Promise<void>;
+  stop(operationId: string): Promise<SandboxInfo>;
+  start(operationId: string): Promise<SandboxInfo>;
   destroy(req: DestroySandboxRequest): Promise<DestroyResult>;
 }
 
-/** SPEC.md §6. */
 export interface Command {
   inspect(): Promise<CommandInfo>;
   /** Wait until the command reaches a terminal state. */

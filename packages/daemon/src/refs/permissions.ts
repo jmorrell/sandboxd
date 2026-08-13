@@ -1,57 +1,17 @@
 /**
- * Permission enforcement and fencing attenuation. SPEC.md §6 key rules, §8.7.
+ * Permission enforcement and fencing attenuation.
  *
- * §6: "**Closed permission set, checked at every public method** [R1-2]:
- * `inspect`, `exec`, `command.read`, `command.cancel`, `workspace.read`,
- * `workspace.write`, `lifecycle`. A ref's `policy_json` stores its subset;
- * milestone one issues full-permission session refs and
- * `command.read|command.cancel` command refs, but enforcement code ships now.
- * Derived targets never exceed their parent."
+ * Policies use a closed permission set and every public operation checks its
+ * required permission. Derived targets receive only the intersection of the
+ * parent's policy and the requested policy.
  *
- * §8.7: "authority loss is dynamic — every target, live or later restored,
- * whose ref carries an older generation is attenuated to its read subset
- * (`inspect`, `command.read`, `events`, `workspace.read`) at each admit, so
- * write authority of **all** older session *and command* refs ends atomically
- * with the generation bump. ... `cancel` is a write. Restored targets re-read
- * the generation at every admit, so a stale in-memory target cannot mutate
- * after a transfer."
- *
- * ## The error code for a permission that was never granted (flagged)
- *
- * SPEC.md fixes `fenced` for generation attenuation (§8.7) and says nothing
- * about a permission simply absent from a ref's `policy_json`. Milestone one
- * issues full-permission session refs, so the case is latent — but the check
- * ships now, and it needs a code from §6.1's closed set.
- *
- * **Decision: `invalid-reference`.** Defended from the spec text:
- *
- * - Its fixed message — "The reference is not usable." — is *true* here: this
- *   reference cannot be used for this call. Every other candidate would emit a
- *   false statement, and §6.1 makes messages fixed per code, so a wrong code
- *   is a wrong sentence on the wire. `fenced` would claim "The reference is
- *   from a superseded fencing generation" of a perfectly current ref;
- *   `invalid-argument` would claim the *request* failed validation when the
- *   request is fine and the authority is not; `invalid-state` is defined by
- *   §6.1 [rev-1] as being about "the resource's current lifecycle state".
- * - §6.1 scopes `not-found` to "non-ref resources only", which leaves
- *   `invalid-reference` as the daemon's designated answer for anything wrong
- *   with a *reference* — and a policy subset is a property of the reference,
- *   not of the request or the resource.
- * - §6/§8.6 already give `invalid-reference` the "no distinguishing detail"
- *   role [R1-1, R1-12]. Answering an under-privileged call with the same
- *   opaque error as an unknown ref means a caller cannot use permission probes
- *   to map what a ref *would* have been allowed to do.
- *
- * The cost is that a caller cannot tell "never granted" from "unknown ref".
- * That is the intended property, not a regression.
- *
- * ## Stale generation wins over a missing permission
- *
- * When a ref is stale, **every** write permission answers `fenced`, whether or
- * not the policy ever contained it. §8.6 wants staleness and a deliberately
- * read-only grant to be indistinguishable; making the answer depend on the
- * stale ref's original policy would turn a superseded ref into an oracle for
- * the authority it used to hold.
+ * A fencing-generation bump removes write authority dynamically. Every admit
+ * compares the reference generation with the journal's current generation;
+ * stale references retain only their read permissions. A denied permission
+ * on a current reference produces the same opaque `invalid-reference` error as
+ * any other unusable reference, preventing permission probes from revealing
+ * its policy. A stale reference instead produces `fenced` for every write,
+ * whether or not its stored policy included that permission.
  */
 
 import type { Permission, SandboxState } from "@sandboxd/protocol";
@@ -79,7 +39,7 @@ export function hasPermission(
   return policy.includes(permission);
 }
 
-/** §8.7: "`cancel` is a write." */
+/** Return whether a permission can mutate state; cancellation is a write. */
 export function isWritePermission(permission: Permission): boolean {
   return WRITE_SET.has(permission);
 }
@@ -98,8 +58,8 @@ export function intersectPolicy(
 }
 
 /**
- * §8.7: a stale ref is "attenuated to its read subset ... at each admit".
- * A current ref keeps its full policy.
+ * Attenuate a stale reference to its read subset. A current reference keeps
+ * its full policy.
  */
 export function attenuate(
   policy: readonly Permission[],
@@ -126,7 +86,7 @@ export function requirePermission(check: PermissionCheck): void {
   if (hasPermission(effective, check.permission)) return;
 
   if (isStaleGeneration(check.refGeneration, check.currentGeneration)) {
-    // Any write on a superseded ref is `fenced`, granted or not (see header).
+    // Keep stale policies opaque by returning `fenced` for every write probe.
     if (isWritePermission(check.permission) || hasPermission(check.policy, check.permission)) {
       throw failure(createSandboxdError("fenced"), { internalReason: "stale-generation" });
     }
@@ -137,8 +97,8 @@ export function requirePermission(check: PermissionCheck): void {
 }
 
 /**
- * §6: "Derived targets never exceed their parent." A derived target's policy is
- * the intersection of what its parent holds and what the derivation asks for.
+ * Derive a policy as the intersection of the parent's authority and the
+ * requested authority.
  */
 export function derivePolicy(
   parent: readonly Permission[],
@@ -156,7 +116,7 @@ export function isWithinParent(
   return child.every((permission) => allowed.has(permission));
 }
 
-/** Guard for a derivation that must not widen authority (§6 [R1-2]). */
+/** Guard against a derivation that widens its parent's authority. */
 export function assertWithinParent(
   parent: readonly Permission[],
   child: readonly Permission[],
@@ -168,7 +128,7 @@ export function assertWithinParent(
 }
 
 // --------------------------------------------------------------------------
-// Fencing (§8.7 [R1-3])
+// Fencing
 // --------------------------------------------------------------------------
 
 export interface FenceDeps {
@@ -178,15 +138,9 @@ export interface FenceDeps {
 }
 
 /**
- * §8.7: "`fence advance` (dev CLI) runs under the session mutex and increments
- * the generation. No `revoked_at` is written [rev-1]".
- *
- * Taking the same mutex as every operation is what makes the bump atomic
- * against in-flight work (§8.3: "Fence advancement acquires the same mutex:
- * admitted operations finish; later calls from the old generation fail at
- * admit, before any effect"). Both session *and* command refs lose write
- * authority at that instant, because both record the generation they were
- * minted under and every admit re-reads the live one.
+ * Advance the fencing generation under the session mutex. Operations admitted
+ * before the bump finish; subsequent writes through older session or command
+ * references fail before producing an effect. Revocation is not involved.
  *
  * Returns the new generation.
  */

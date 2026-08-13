@@ -28,7 +28,7 @@ interface SmolExecOptions {
  *
  * The SDK cannot open a stopped machine without starting it. After a daemon
  * restart, a probe or lifecycle call may therefore briefly start a persistent
- * machine before stopping or deleting it. This is an explicit PoC limitation;
+ * machine before stopping or deleting it. This is an implementation limitation;
  * the adapter never reads smolvm's private database or shells out to its CLI.
  */
 export class SmolLocalBackend implements SandboxBackend {
@@ -194,8 +194,8 @@ export class SmolLocalBackend implements SandboxBackend {
       events,
       settled,
       close(): void {
-        // A1 showed return() can queue behind the live operation. Do not await
-        // it or claim it interrupts the guest process.
+        // The SDK can queue return() behind the live operation. Do not await it
+        // or claim that closing the stream interrupts the guest process.
         void raw.return(undefined).catch(() => undefined);
       },
     };

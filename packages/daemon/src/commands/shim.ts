@@ -1,5 +1,5 @@
 /**
- * The §9.2 launch shim. SPEC.md §9.2 [R2-2], §9.4 [R1-5].
+ * Fixed launch shim for guest commands.
  *
  * "The command journals as `accepted`, then launches under a shim held by
  * `execStream` [A0 F3]. The shim (fixed daemon-owned text; user argv passed
@@ -11,20 +11,19 @@
  *
  * The text below is **fixed**. Nothing a caller supplies is ever interpolated
  * into it — argv, env, paths and ids all arrive as positional parameters, so
- * there is no shell-quoting question to get wrong. That is the whole point of
- * §9.2's "user argv passed only as positional parameters".
+ * there is no shell-quoting question to get wrong.
  *
  * ## Positional contract
  *
  * ```text
  * $1  pidfile directory      (created if absent)
  * $2  pidfile path           (receives "<pgid> <bootId>")
- * $3  bootId                 (§9.4: the pidfile is only trusted if it matches)
+ * $3  bootId                 (the pidfile is trusted only when this matches)
  * $4  commandId              (echoed in the handshake line)
  * $5… env assignments, then the user command and its arguments
  * ```
  *
- * ## Two deviations from §9.2's letter, both flagged
+ * ## Process-group and argv handling
  *
  * 1. **`setsid` is the backend's job, not the shim's.** The shim records `$$`
  *    as the pgid, which is correct precisely when the shim leads its process
@@ -36,26 +35,25 @@
  *    the pidfile — is unchanged.
  * 2. **The user command is re-entered through a fixed `sh -c 'exec "$@"'`.**
  *    Without it, `env` would parse an argv[0] like `PATH=/tmp/evil` as an
- *    assignment, silently reinstating a name §9.1 [R1-10] denylists. The
+ *    assignment, silently reinstating a denied environment name. The
  *    wrapper makes every user argv element a positional parameter of a fixed
  *    script, so it can only ever be a program name or an argument. It costs no
  *    runtime process: the inner `sh` `exec`s straight into the user program.
  */
 
-/** §9.2: "prints a handshake line `SBX-LAUNCHED <commandId>` to stdout". */
+/** Prefix for the launch handshake consumed by the daemon. */
 export const HANDSHAKE_PREFIX = "SBX-LAUNCHED";
 
-/** The guest directory the pidfiles live in (§9.2). */
+/** Guest directory containing command pidfiles. */
 export const PIDFILE_DIR = "/run/sbx";
 
-/** §10.1: the guest workspace root, and the default cwd for a command. */
+/** Guest workspace root and default command working directory. */
 export const DEFAULT_CWD = "/workspace";
 
 /**
  * A generous but finite bound on how much stdout may arrive before the
  * handshake. The line is ~40 bytes; anything larger means the shim is not what
- * is running, so the launch is failed rather than trusted (§9.2: "if the
- * stream ends before the handshake, the command is `failed`").
+ * is running, so the launch is failed rather than trusted.
  */
 export const MAX_HANDSHAKE_BYTES = 4096;
 
@@ -77,7 +75,7 @@ export const INLINE_SHIM = "inline:sandboxd-command-shim";
 /** The fixed inner script that re-enters the user argv positionally. */
 export const ARGV_TRAMPOLINE = 'exec "$@"';
 
-/** §9.2: the guest path of a command's pidfile. */
+/** Return the guest path of a command's pidfile. */
 export function pidfilePath(commandId: string): string {
   return `${PIDFILE_DIR}/${commandId}.pid`;
 }
@@ -88,9 +86,8 @@ export interface ShimInvocation {
   readonly bootId: string;
   /**
    * The pidfile directory and path **as the backend's exec will see them**.
-   * §9.2 names the guest paths (`/run/sbx/<commandId>.pid`); a backend whose
-   * "guest" is rooted elsewhere (`FakeBackend`) resolves them first, which is
-   * what `SandboxBackend.guestPathPrefix` exists for.
+   * A backend whose guest is rooted elsewhere (`FakeBackend`) resolves guest
+   * paths before invoking the shim.
    */
   readonly pidfileDir: string;
   readonly pidfilePath: string;
@@ -103,8 +100,8 @@ export interface ShimInvocation {
  *
  * Env is passed as `NAME=VALUE` operands consumed by `env`, so the user
  * environment is applied *by the shim, immediately before exec* rather than
- * inherited by the shim itself — which is what §9.2 means by "runs with a
- * minimal daemon-owned environment ... applies the user environment".
+ * inherited by the shim itself. The shim therefore runs with only its minimal,
+ * daemon-owned environment.
  */
 export function buildShimArgv(invocation: ShimInvocation): string[] {
   const envPairs = Object.entries(invocation.env)
@@ -135,7 +132,7 @@ export function buildShimArgv(invocation: ShimInvocation): string[] {
   ];
 }
 
-/** §9.4: `kill` delivered to a process group, by argv, never through a shell. */
+/** Build an argv-only `kill` invocation targeting a process group. */
 export function buildKillArgv(pgid: number, signal: "TERM" | "KILL"): string[] {
   return ["/bin/kill", `-${signal}`, "--", `-${pgid}`];
 }
@@ -152,8 +149,8 @@ export type HandshakeResult =
 /**
  * Look for the handshake line at the head of a command's stdout.
  *
- * §9.2: "the line is consumed, not spooled" — hence `rest`, which is
- * everything after the newline and the only bytes the spool ever sees.
+ * The line is consumed rather than spooled; `rest` contains the bytes after
+ * the newline and is the only part forwarded to the spool.
  */
 export function readHandshake(buffered: Uint8Array, commandId: string): HandshakeResult {
   const expected = `${HANDSHAKE_PREFIX} ${commandId}\n`;
@@ -170,22 +167,18 @@ export function readHandshake(buffered: Uint8Array, commandId: string): Handshak
 }
 
 // --------------------------------------------------------------------------
-// Pidfile parsing (§9.4)
+// Pidfile parsing
 // --------------------------------------------------------------------------
 
-/** §9.4: "a bounded decimal pgid". Linux caps pids at 2^22; be generous. */
+/** Linux caps PIDs at 2^22; accept that entire range. */
 const MAX_PGID = 4_194_304;
 const PIDFILE_PATTERN = /^(\d{1,7}) ([\x21-\x7e]{1,128})$/u;
 
 /**
- * §9.4: "reads the pidfile with a strict parser — bounded decimal pgid +
- * matching bootId, rejected otherwise".
- *
- * The pidfile "lives in the guest and is forgeable; per-command cancel is
- * explicitly cooperative (§2)". Strictness here does not make it trustworthy —
- * it bounds what a forged file can ask the daemon to do to a plausible pgid in
- * the current boot, which §9.4 accepts as "at worst kill other guest processes
- * in the same (single-tenant, disposable) VM".
+ * Parse a bounded decimal process-group ID and require the current boot ID.
+ * The guest can forge this file, so strictness does not make it trustworthy;
+ * it only bounds a forged request to a plausible process group in the current
+ * single-tenant, disposable VM.
  */
 export function parsePidfile(contents: string, expectedBootId: string): number | null {
   const match = PIDFILE_PATTERN.exec(contents.trim());

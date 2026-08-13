@@ -52,8 +52,7 @@ export function startTelemetryFromEnvironment(
 
   // Resource detection is deliberately allowlisted. The default Node
   // detectors include process.executable.path, process.command and
-  // process.command_args, all of which can contain host paths or secrets and
-  // therefore violate TELEMETRY_SPEC.md §7.
+  // process.command_args, all of which can contain host paths or secrets.
   const resource = resourceFromAttributes({
     [ATTR_SERVICE_NAME]: SERVICE_NAME,
     [ATTR_SERVICE_VERSION]: SERVICE_VERSION,

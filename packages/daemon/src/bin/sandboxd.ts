@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** `sandboxd` process entrypoint. SPEC.md §5. */
+/** `sandboxd` process entrypoint. */
 import { runDaemon } from "../main.js";
 
 const daemon = await runDaemon(process.argv.slice(2));

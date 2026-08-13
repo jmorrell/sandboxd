@@ -1,17 +1,8 @@
 /**
- * Where workspace checkpoints live on the host. SPEC.md §10.3, §8.4 pass 1.
- *
- * §10.3: "Flow: admit (`staging` row) → `getWorkspace` into
- * `checkpoints/<sessionId>/<checkpointId>.tar.gz.tmp` → hash → `fsync` file →
- * rename → `fsync` dir → resolve tx (`committed` + digest + size)."
- *
- * §8.4 pass 1 reads the same paths: "`staging` checkpoint rows whose finalized
- * file (named by `checkpoint_id`) exists and digest-verifies are adopted
- * `committed`; `staging` rows with missing, partial, or mismatched files are
- * `failed` and their `.tmp` files deleted".
- *
- * The convention lives in its own module so recovery and the checkpoint
- * writer cannot disagree about it.
+ * Host paths shared by checkpoint writing and startup recovery. Checkpoints
+ * are written to `.tmp`, verified and fsynced, then renamed to the finalized
+ * archive. Recovery uses the same names to adopt valid completed files and
+ * remove partial staging files.
  */
 
 import { join } from "node:path";

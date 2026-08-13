@@ -1,41 +1,3 @@
-/**
- * The RPC error boundary. SPEC.md §6.1.
- *
- * "One module owns every externally visible string: RPC errors, command
- * `error` events, `last_error`, journal `detail_json`, and log lines all pass
- * through it. ... Raw SDK errors, host paths, stack traces, env values, and
- * archive member names never leave the daemon".
- *
- * `@sandboxd/protocol` owns the error *values*; this module owns their
- * **encoding on the wire** and, more importantly, the guarantee that nothing
- * else can reach a client.
- *
- * ## The encoding
- *
- * The encoding is **protocol**, not daemon policy: `@sandboxd/protocol`'s
- * error module defines it and both ends import `encodeWireError` /
- * `decodeWireError` from there, so the daemon and the client cannot drift.
- * In short: an RPC failure is an `Error` whose `message` is
- * `JSON.stringify(SandboxdError)` and which carries no other properties.
- *
- * What *this* module owns is enforcing it.
- *
- * ## Two independent gates
- *
- * 1. Every RPC method body runs inside {@link guard}, which converts anything
- *    thrown into a {@link SandboxdRpcError}.
- * 2. The session's `onSendError` hook ({@link sanitizeOutgoingError}) is
- *    applied by Cap'n Web to *every* error it serializes — including ones no
- *    method body produced, such as "no such method", argument-count errors and
- *    internal RPC faults. That is the gate that makes §6.1's "one module owns
- *    every externally visible string" true rather than aspirational.
- *
- * Both strip the stack. Cap'n Web's default is already to omit it, but the
- * default applies to the *original* error, whose message would then leak; a
- * replacement error carries its own fresh stack (pointing at daemon source
- * paths) unless it is removed explicitly.
- */
-
 import type { SandboxdError } from "@sandboxd/protocol";
 import { createSandboxdError, decodeWireError, encodeWireError } from "@sandboxd/protocol";
 
@@ -103,8 +65,8 @@ export function opaqueRpcError(): SandboxdRpcError {
  * A {@link SandboxdException} carries a protocol error already — that is the
  * whole point of the daemon's internal error type — so its `wire` is used
  * verbatim. Everything else (an SDK throw, a `TypeError`, a string, a Zod
- * error) collapses to `backend-failure`: §6.1 forbids raw messages, and
- * guessing a more specific code from an unknown throw would be a lie.
+ * error) collapses to `backend-failure`. Raw internal messages cannot cross
+ * the boundary, and guessing a more specific code would be misleading.
  */
 export function toRpcError(cause: unknown): SandboxdRpcError {
   if (cause instanceof SandboxdRpcError) return cause;
@@ -116,8 +78,8 @@ export function toRpcError(cause: unknown): SandboxdRpcError {
  * Wrap an RPC method body. Every public method on every target uses this, so
  * there is no path from domain code to the wire that skips sanitization.
  *
- * It is also the per-call hook §6.2's "<= 32 in-flight calls per connection"
- * needs: `limiter.enter()` runs synchronously before the body (an async
+ * It is also the per-call hook for the in-flight limit: `limiter.enter()`
+ * runs synchronously before the body (an async
  * function executes up to its first `await` on call), so concurrent calls are
  * counted at dispatch and the excess is refused with `limit-exceeded` without
  * the body ever running. `limiter` is explicit rather than optional so a new
@@ -186,10 +148,9 @@ export function guard<T>(
  *
  * **Not** a {@link SandboxdRpcError}: Cap'n Web propagates an error's own
  * enumerable properties, so a subclass with a `wire` field would put a second,
- * structured copy of the payload on the wire. That copy happens to be
- * sanitized, but §6.1 asks for *one* externally visible representation, and
- * anything reachable through an own property is a channel a future field could
- * leak through. The rich type stays inside the daemon; only this crosses.
+ * structured copy of the payload on the wire. Anything reachable through an
+ * own property is a channel a future field could leak through. The rich type
+ * stays inside the daemon; only this bare error crosses.
  * (Verified by test, not assumed.)
  */
 function bareWireError(wire: SandboxdError): Error {

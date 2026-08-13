@@ -1,26 +1,3 @@
-/**
- * The concrete Cap'n Web targets. SPEC.md §6, §6.2, §12.
- *
- * §6: "All concrete targets extend `RpcTarget`; internal state uses
- * `#private` fields; helpers live in module functions. Every pass-by-value
- * input is zod-validated with bounds before use."
- *
- * Each class here is a thin, authority-preserving shell over the step-3 domain
- * targets: the RPC layer adds validation, sanitization (`guard`) and capability
- * plumbing, and adds **no** authority of its own. Every permission check still
- * happens in `targets/session-target.ts` and every fencing comparison still
- * happens at admit (§8.7), which is what keeps "the daemon remains the
- * policy-enforcement point" (§5) true when the transport changes.
- *
- * ## Methods deliberately absent
- *
- * `SandboxSession.preview` is not defined yet. Cap'n Web answers
- * a call to an undefined method with an error, which `sanitizeOutgoingError`
- * turns into an opaque `backend-failure` — so an unimplemented feature is not
- * silently approximated (§3.1 [TL-1]) and its absence is discoverable through
- * `capabilities()` (§6.4), which reports preview ingress separately.
- */
-
 import { RpcTarget } from "capnweb";
 
 import type {
@@ -72,7 +49,7 @@ import { SandboxdRpcError, guard, toRpcError } from "./wire-errors.js";
 // --------------------------------------------------------------------------
 
 /**
- * The state one connection owns. §6.2 makes both of these per-connection:
+ * The state one connection owns. Both limits are per-connection:
  * "per-connection `authenticate` failures rate-limited (5, then 30 s
  * lockout)" and "<= 32 in-flight calls per connection". Every target a
  * connection hands out carries the same instance, so authority derived from a
@@ -91,7 +68,7 @@ export interface RpcContext {
   readonly workspaces: WorkspaceService;
   readonly clock: Clock;
   readonly capabilities: BackendCapabilities;
-  /** The expected dev grant (§12). Never logged, never returned. */
+  /** The expected dev grant. Never logged, never returned. */
   readonly grant: string;
 }
 
@@ -109,15 +86,14 @@ function validate<T>(
 }
 
 // --------------------------------------------------------------------------
-// §6.2 authentication rate limiting
+// authentication rate limiting
 // --------------------------------------------------------------------------
 
 /**
- * §6.2: "per-connection `authenticate` failures rate-limited (5, then 30 s
- * lockout)".
+ * Five authentication failures cause a 30-second lockout.
  *
  * Per *connection*, so one instance is created per session and handed to that
- * connection's {@link BootstrapTarget}. Driven by the injected `Clock` (§5) so
+ * connection's {@link BootstrapTarget}. Driven by the injected `Clock` so
  * the acceptance suite can test the lockout without sleeping.
  */
 export const AUTH_FAILURE_LIMIT = 5;
@@ -151,7 +127,7 @@ export class AuthRateLimiter {
   /** Throw when the connection is in lockout. */
   assertNotLocked(): void {
     if (!this.isLocked()) return;
-    // The same code every other credential failure produces (§6.1 [R1-12]):
+    // The same code every other credential failure produces:
     // a locked-out caller learns nothing a wrong grant would not already tell
     // them, and certainly not that its *previous* guesses were the reason.
     throw failure(createSandboxdError("invalid-reference"), {
@@ -173,14 +149,15 @@ export class AuthRateLimiter {
 }
 
 // --------------------------------------------------------------------------
-// Bootstrap (§6)
+// Bootstrap
 // --------------------------------------------------------------------------
 
 /**
- * §6: "The ONLY ambient methods. Everything else requires a live capability."
+ * Bootstrap is the only ambient target. Everything else requires a live
+ * capability returned after authentication.
  *
  * One instance per connection, because the rate limiter it holds is
- * per-connection state (§6.2).
+ * per-connection state.
  */
 export class BootstrapTarget extends RpcTarget {
   readonly #ctx: RpcContext;
@@ -213,10 +190,10 @@ export class BootstrapTarget extends RpcTarget {
 }
 
 // --------------------------------------------------------------------------
-// SandboxControl (§6)
+// SandboxControl
 // --------------------------------------------------------------------------
 
-/** §6: `CreatedSandbox { session, sessionRef, info }`. */
+/** The response containing a live session, its sturdy ref, and its state. */
 export interface CreatedSandboxResponse {
   readonly session: SessionRpcTarget;
   readonly sessionRef: string;
@@ -228,7 +205,7 @@ interface DestroyTargetRequest {
   discardWorkspace?: boolean;
 }
 
-/** §6: `RestoredTarget`, discriminated because refs are opaque to callers. */
+/** Discriminated because sturdy refs are opaque to callers. */
 export type RestoredTargetResponse =
   | { readonly kind: "session"; readonly session: SessionRpcTarget; readonly info: SandboxInfo }
   | { readonly kind: "command"; readonly command: CommandRpcTarget; readonly info: CommandInfo };
@@ -266,7 +243,7 @@ export class SandboxControlTarget extends RpcTarget {
   }
 
   /**
-   * §6 [R1-1]: `restore` lives here, behind `authenticate`; the restored
+   * `restore` lives behind `authenticate`; the restored
    * target's stored `owner_id` must equal the authenticated principal, and
    * every failure returns the single error `invalid-reference`.
    */
@@ -292,7 +269,7 @@ export class SandboxControlTarget extends RpcTarget {
     });
   }
 
-  /** §6.4: a static object, validated once at startup. */
+  /** Return the static capability object validated at startup. */
   capabilities(): Promise<BackendCapabilities> {
     return guard(
       this.#connection.calls,
@@ -314,8 +291,8 @@ function controlCall(method: string, ownerId: string, session: RpcSessionTelemet
 /**
  * Materialize the domain target for a freshly minted session ref.
  *
- * `create` returns both a live capability and a sturdy ref (§6
- * `CreatedSandbox`), and the live one must carry exactly the ref's authority —
+ * `create` returns both a live capability and a sturdy ref. The live target
+ * must carry exactly the ref's authority;
  * otherwise the two would disagree about what the caller may do. Restoring the
  * ref the daemon just minted is the way to guarantee they cannot diverge.
  */
@@ -339,7 +316,7 @@ function sessionTargetFor(ctx: RpcContext, sessionRef: string, ownerId: string):
 }
 
 // --------------------------------------------------------------------------
-// SandboxSession (§6)
+// SandboxSession
 // --------------------------------------------------------------------------
 
 export class SessionRpcTarget extends RpcTarget {
@@ -397,7 +374,7 @@ export class SessionRpcTarget extends RpcTarget {
     });
   }
 
-  /** §6 [R1-2]: requires `command.read` and `command.session_id === session_id`. */
+  /** Requires command-read permission and a command in this session. */
   command(commandId: JsonValue): Promise<CommandRpcTarget> {
     return guard(this.#connection.calls, sessionCall("command", this.#target, this.#connection.telemetry), async () => {
       const id = validate<string>(CommandIdSchema, commandId, "command-id-invalid");
@@ -464,14 +441,14 @@ function sessionCall(method: string, target: SessionTarget, session: RpcSessionT
   };
 }
 
-/** §6: `StartedCommand { command, commandRef, info }`. */
+/** A live command capability, its sturdy ref, and initial state. */
 export interface StartedCommandResponse {
   readonly command: CommandRpcTarget;
   readonly commandRef: string;
   readonly info: CommandInfo;
 }
 
-/** Operation ids are caller-supplied and bounded by §7; validate before use. */
+/** Validate bounded caller-supplied operation ids before use. */
 function asOperationId(value: JsonValue): string {
   const parsed = OperationIdSchema.safeParse(value);
   if (!parsed.success) {
@@ -493,7 +470,7 @@ function asRestoreRef(value: JsonValue): string {
 }
 
 // --------------------------------------------------------------------------
-// Command (§6)
+// Command
 // --------------------------------------------------------------------------
 
 export class CommandRpcTarget extends RpcTarget {
@@ -537,7 +514,7 @@ export class CommandRpcTarget extends RpcTarget {
     });
   }
 
-  /** §6, §9.4. `cancel` is a write (§8.7), so a stale ref is `fenced`. */
+  /** Cancellation is a write, so a stale ref is fenced. */
   cancel(operationId: JsonValue): Promise<CommandInfo> {
     return guard(this.#connection.calls, commandCall("cancel", this.#target, this.#connection.telemetry), () =>
       this.#target.cancel(asOperationId(operationId)),
@@ -559,13 +536,12 @@ function commandCall(method: string, target: CommandTarget, session: RpcSessionT
 }
 
 /**
- * Bridge a §9.5 subscription onto a `ReadableStream`, with §6.2's 10-minute
+ * Bridge a subscription onto a `ReadableStream`, with 10-minute
  * idle timeout on the injected `Clock`.
  *
- * Idling out is not data loss: §9.5 makes every event durable and
- * `events({ after })` resumable from any retained cursor, so a client that
- * goes quiet reconnects where it left off rather than holding a daemon
- * subscriber open indefinitely.
+ * Idling out does not remove retained output. A client can call `readOutput`
+ * after the best-effort follower closes instead of holding a daemon subscriber
+ * open indefinitely.
  */
 function toReadableStream(
   subscription: { events: AsyncIterable<CommandOutputEvent>; cancel(): void },

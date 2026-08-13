@@ -1,18 +1,15 @@
 /**
  * The injectable fault injector.
  *
- * SPEC.md §5: "a `FaultInjector` (drop-response-after-commit,
- * crash-at-labeled-point)". Acceptance step 9 (lost response, §16) and step 16
- * (crash mid-import / mid-checkpoint) are its consumers.
- *
- * Constructor-injected, never reachable over RPC.
+ * Constructor-injected and never reachable over RPC. Tests use it to model a
+ * dropped post-commit response or daemon death at a labeled crash point.
  */
 
 /**
  * Thrown by an armed {@link FaultInjector.crashPoint}. It models *daemon
  * death*, not an operation failure: the operation envelope deliberately does
  * not resolve an operation whose effect died this way, because a dead daemon
- * writes no resolve transaction. Recovery (§8.4) is what terminalizes the row
+ * writes no resolve transaction. Startup recovery terminalizes the row
  * that is left behind.
  */
 export class InjectedCrashError extends Error {
@@ -37,7 +34,8 @@ export interface FaultInjector {
   crashPoint(label: string): void;
   /**
    * Consulted *after* an operation's resolve transaction commits. `true` means
-   * the response never reached the caller (§8.2 replay-after-lost-response).
+   * the response never reached the caller. The caller can safely replay the
+   * same operation id because the journal state is already durable.
    * The journal state is already durable and correct.
    */
   dropResponseAfterCommit(operationKey: string): boolean;
@@ -50,7 +48,7 @@ export interface FaultInjector {
 const KEY_SEPARATOR = String.fromCharCode(0);
 
 /**
- * The idempotency key of §8.2, `(owner_id, operation_id)`, flattened into the
+ * The idempotency key `(owner_id, operation_id)`, flattened into the
  * single string {@link FaultInjector.dropResponseAfterCommit} takes. NUL is
  * the separator because operation ids are printable ASCII (protocol
  * `OperationIdSchema`), so the encoding is unambiguous.

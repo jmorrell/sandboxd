@@ -1,27 +1,11 @@
+
 /**
- * `FakeBackend` — the deterministic, KVM-free backend of SPEC.md §5.
+ * Deterministic backend used by tests that need real filesystem and process
+ * behavior without KVM. `FakeHost` persists disks across backend instances;
+ * running-machine state remains volatile to model daemon restarts.
  *
- * "a deterministic `FakeBackend` (in-memory + tempdir) so the contract suite
- * runs without KVM. The fake doubles as the future smol-cloud adapter's
- * harness."
- *
- * ## Honest persistence model (§3 F1)
- *
- * "The VM runs in-process (libkrun). Daemon exit — clean or SIGKILL — kills
- * every guest. `Machine.connect(name)` restarts a `persistent: true` machine
- * ... with its disk intact."
- *
- * The fake splits itself along exactly that line:
- *
- * - **{@link FakeHost}** is the durable half — a tempdir holding one real
- *   directory per machine's disk. It outlives any number of `FakeBackend`
- *   instances, so `listDisks()` is a genuine filesystem observation.
- * - **`FakeBackend`** is the volatile half — the set of *running* machines
- *   lives only in memory.
- *
- * A daemon restart is therefore modelled honestly: construct a new
- * `FakeBackend` over the same `FakeHost` and every machine is `stopped` with
- * its disk intact, which is precisely what recovery (§8.4) must cope with.
+ * Guest commands are unsandboxed host processes. This backend is test-only
+ * and must never be selected as a production fallback.
  */
 
 import { spawn } from "node:child_process";
@@ -113,15 +97,6 @@ export class FakeHost {
     return JSON.parse(readFileSync(file, "utf8")) as MachineMeta;
   }
 
-  /**
-   * §9.2's `bootId`: a value that changes on every boot, so a pidfile written
-   * before a stop/start can never be mistaken for a live one (§9.4's "bounded
-   * decimal pgid + **matching bootId**").
-   *
-   * On a real guest this is `/proc/sys/kernel/random/boot_id`; the fake has no
-   * kernel of its own, so it fabricates one per boot and stores it on the
-   * disk, where the shim can read it and a restart can rotate it.
-   */
   rotateBootId(machineName: string): string {
     const bootId = randomUUID();
     writeFileAtomicSync(join(this.diskPath(machineName), BOOT_ID_FILENAME), bootId);
@@ -146,17 +121,6 @@ export class FakeHost {
   }
 }
 
-/**
- * How a fake operation misbehaves.
- *
- * - `fail` — rejects with an opaque error (the daemon sanitizes it to
- *   `backend-failure`, §6.1).
- * - `hang` — never settles, modelling §8.5's `Machine.delete` that "can block
- *   on SDK-internal state" and §9.4's stream that survives SIGKILL. The
- *   caller's `Clock`-based bound is what resolves the situation.
- * - `null` — {@link SandboxBackend.connectMachine} reports "no such machine"
- *   even though a disk exists (a lost/renamed machine record).
- */
 export type FakeFailureMode = "fail" | "hang" | "null";
 
 export interface FakeBackendFailures {
@@ -165,7 +129,6 @@ export interface FakeBackendFailures {
   probeMachine?: FakeFailureMode;
   stop?: FakeFailureMode;
   deleteMachine?: FakeFailureMode;
-  /** §9.2: the launch itself fails or never returns a stream. */
   execStream?: FakeFailureMode;
   readFile?: FakeFailureMode;
   writeFile?: FakeFailureMode;
@@ -235,7 +198,6 @@ export class FakeBackend implements SandboxBackend {
   readonly version: string;
   readonly host: FakeHost;
 
-  /** Volatile: guests never survive a daemon restart (§3 F1/F2). */
   readonly #running = new Set<string>();
   readonly #failures: FakeBackendFailures;
   #holdStreams = false;
@@ -280,8 +242,6 @@ export class FakeBackend implements SandboxBackend {
 
     const disk = this.host.diskPath(spec.machineName);
     if (existsSync(disk)) {
-      // §7 makes `machine_name` unique in the journal; a collision here is a
-      // daemon bug, not a caller error.
       throw new FakeBackendError("createMachine");
     }
     mkdirSync(disk, { recursive: true, mode: 0o700 });
@@ -299,14 +259,11 @@ export class FakeBackend implements SandboxBackend {
     return new FakeMachineHandle(this, spec.machineName);
   }
 
-  /** §3 F1: connecting restarts a persistent machine from its disk. */
   async connectMachine(machineName: string): Promise<MachineHandle | null> {
     const injected = this.#guard<MachineHandle | null>("connectMachine", true);
     if (injected !== undefined) return injected;
 
     if (!existsSync(this.host.diskPath(machineName))) return null;
-    // Connecting restarts the machine (F1), which is a boot: §9.4's pidfile
-    // check must not accept a pgid recorded before it.
     if (!this.#running.has(machineName)) {
       this.host.ensureGuestDirs(machineName);
       this.host.rotateBootId(machineName);
@@ -339,7 +296,6 @@ export class FakeBackend implements SandboxBackend {
     const injected = this.#guard<void>("deleteMachine");
     if (injected !== undefined) return injected;
     this.#running.delete(machineName);
-    // §8.5: idempotent, including on missing machines.
     rmSync(this.host.diskPath(machineName), { recursive: true, force: true });
   }
 
@@ -363,7 +319,6 @@ export class FakeBackend implements SandboxBackend {
     writeFileSync(guestToHost(this.host.diskPath(machineName), path), data, { mode });
   }
 
-  // ---- exec (§9) ---------------------------------------------------------
 
   /**
    * The fake's "guest" filesystem root: the machine's disk directory. A
@@ -377,19 +332,6 @@ export class FakeBackend implements SandboxBackend {
     return this.host.readBootId(machineName);
   }
 
-  /**
-   * Hold managed-command settlement observation.
-   *
-   * This is the §9.4/§8.5 "unkillable stream" seam: "If signaling fails or the
-   * stream survives SIGKILL, the command stays `cancel_requested` — the spec
-   * deliberately claims **no** stronger mechanism". A real guest can reach
-   * that state through SDK-internal state (A1 spike #3); the fake reaches it
-   * on demand by holding streams and freezing each durable job-state snapshot
-   * at the instant this seam is enabled. Test-only.
-   *
-   * Signalling execs (`/bin/kill`) are exempt: the hold models one stuck
-   * command, not a guest that cannot run anything.
-   */
   setStreamSettleHold(hold: boolean): void {
     this.#holdStreams = hold;
     if (hold) {
@@ -397,9 +339,6 @@ export class FakeBackend implements SandboxBackend {
       return;
     }
     this.#heldJobStates.clear();
-    // Releasing the hold settles anything that already closed while held —
-    // otherwise the seam would be permanent rather than a state a daemon can
-    // observe and then move past (§9.4's second stop escalates and succeeds).
     const pending = [...this.#heldReleases];
     this.#heldReleases.clear();
     for (const release of pending) release();
@@ -419,16 +358,6 @@ export class FakeBackend implements SandboxBackend {
     }
   }
 
-  /**
-   * Run a real host child process as this machine's "guest".
-   *
-   * **The fake's guest is an unsandboxed host process. Tests only.** §12's
-   * "project code never executes on the host" is a statement about real
-   * backends; nothing here isolates anything, and `FakeBackend` must never be
-   * selected outside the test suite. What it buys is that §9.2's shim, §9.4's
-   * SIGTERM→SIGKILL escalation and §9.3's "closed without an exit" case are
-   * exercised against a real kernel rather than a simulation of one.
-   */
   async execStream(
     machineName: string,
     argv: readonly string[],
@@ -450,19 +379,12 @@ export class FakeBackend implements SandboxBackend {
 
     const child = spawn(program, args, {
       cwd,
-      // A minimal, daemon-owned base environment (§9.2). §9.1's denylist has
-      // already rejected the names that could subvert the shim.
       env: Object.assign({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: root }, options.env),
-      // §3 F3 / §9.2: the process must lead its own process group so the
-      // shim's `$$` is a signalable pgid.
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
     if (child.pid !== undefined) this.#spawned.add(child.pid);
-    // The hold models a guest whose *command* stream will not settle (§9.4).
-    // The daemon's own signalling exec must still work, or the seam would be
-    // simulating a broken exec facility rather than an unkillable command.
     const isUtility = argv[0] === "/bin/kill";
     return makeChildStream(
       child,
@@ -517,13 +439,9 @@ export class FakeBackend implements SandboxBackend {
   }
 
   /**
-   * SIGKILL every process group this backend has spawned, including the
-   * command groups created by the durable job runner.
-   *
-   * Test hygiene, not a spec behaviour: the fake's "guest" processes are real
-   * host processes in real process groups (that is the point — §9.4's
-   * escalation is exercised against a real kernel), so a test that ends while
-   * one is looping would leak it. Never called by daemon code.
+   * Kill every process group spawned by this test backend, including the
+   * nested group created by the durable command runner. Tracking both layers
+   * prevents looping guest commands from surviving test teardown.
    */
   reapAll(): void {
     const processGroups = new Set([...this.#spawned, ...this.#managedProcessGroups]);
@@ -538,7 +456,6 @@ export class FakeBackend implements SandboxBackend {
     this.#managedProcessGroups.clear();
   }
 
-  // ---- inspection hooks (§5) ---------------------------------------------
 
   async listMachines(): Promise<MachineRecord[]> {
     const records: MachineRecord[] = [];
@@ -589,13 +506,6 @@ function guestToHost(root: string, guestPath: string): string {
   return target;
 }
 
-/**
- * Adapt a Node child process to {@link ExecStream}.
- *
- * The event queue is unbounded here on purpose: §9.5's bounds belong to the
- * daemon's spool and its per-subscriber queues, and a backend that silently
- * dropped output would make "no gap, no duplicate" unachievable above it.
- */
 function makeChildStream(
   child: import("node:child_process").ChildProcessByStdio<null, import("node:stream").Readable, import("node:stream").Readable>,
   holdOpen: () => boolean,
@@ -627,13 +537,9 @@ function makeChildStream(
   };
 
   child.on("close", (code: number | null) => {
-    // §9.3: an exit event exists only when an exit was *observed*. A process
-    // killed by a signal closes its stream without one, which is exactly the
-    // §9.4 cancellation path.
     const exitCode = code === null ? null : clampExitCode(code);
     if (exitCode !== null) push({ kind: "exit", exitCode });
     if (holdOpen()) {
-      // §9.4 unkillable-stream seam: defer, but stay releasable.
       onHeld(() => settle(exitCode));
       return;
     }
@@ -678,7 +584,6 @@ function isProcessLivenessProbe(argv: readonly string[]): boolean {
   return argv.length === 3 && argv[0] === "/bin/kill" && argv[1] === "-0";
 }
 
-/** §6.3 bounds `exitCode` to 0–255; POSIX wait statuses already are. */
 function clampExitCode(code: number): number {
   return Math.max(0, Math.min(255, Math.trunc(code)));
 }

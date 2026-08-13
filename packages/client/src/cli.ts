@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `sbx` — the milestone-one test CLI. SPEC.md §5 ("a small test CLI"), §1.
+ * `sbx` — a small diagnostic CLI for the capability API.
  *
  * Deliberately minimal: `node:util`'s `parseArgs`, no dependencies, JSON on
  * stdout, protocol errors as JSON on stderr with a non-zero exit. It exists to
@@ -8,9 +8,9 @@
  * reproducible from a shell — not to be a product surface.
  *
  * Refs are printed and accepted verbatim. That is a deliberate exception to
- * §6.1's "grants and refs appear only as 6-char hash prefixes", which governs
+ * "grants and refs appear only as 6-char hash prefixes", which governs
  * *logs*: a CLI that hid the ref it just minted would be useless, and the
- * value is already in the operator's terminal on the same trusted host (§2).
+ * value is already in the operator's terminal on the same trusted host.
  */
 
 import { parseArgs } from "node:util";
@@ -30,12 +30,12 @@ Commands:
   destroy <ref> [--operation-id id] [--discard-workspace]
   restore <ref>
   capabilities
-  fence <sessionId>          (refused; see SPEC.md §8.7)
+  fence <sessionId>          (refused; use sandboxd-admin on the daemon host)
 
 Options:
   --socket <path>        Defaults to <stateRoot>/rpc.sock
-  --url <ws url>         Explicit URL, e.g. ws://127.0.0.1:7411 (§6.2 TCP mode)
-  --operation-id <id>    Defaults to a generated id (§7: caller-supplied)
+  --url <ws url>         Explicit URL, e.g. ws://127.0.0.1:7411
+  --operation-id <id>    Defaults to a generated id
 
 Environment:
   SANDBOXD_STATE_ROOT    Where the grant and socket live
@@ -47,7 +47,7 @@ export interface CliResult {
   readonly output: unknown;
 }
 
-/** §7: `operationId` is caller-supplied; the CLI generates one when omitted. */
+/** Generate the caller-owned operation id when the CLI user omits one. */
 function generateOperationId(command: string): string {
   return `sbx-${command}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 }
@@ -91,14 +91,14 @@ export async function runCli(
     return { ok: true, output: USAGE };
   }
 
-  // §8.7: fence advance is an operator action on the daemon's own state, not a
+  // Fence advance is an operator action on the daemon's own state, not a
   // capability. Exposing it over RPC would be ambient authority to revoke all
-  // authority, which §6 designs out.
+  // authority, which the capability API deliberately excludes.
   if (command === "fence") {
     return {
       ok: false,
       output: {
-        error: "fence advance is not an RPC operation (SPEC.md §8.7)",
+        error: "fence advance is not an RPC operation",
         hint: "run `sandboxd-admin fence-advance --session <sessionId>` on the daemon host",
       },
     };

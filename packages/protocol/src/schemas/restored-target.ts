@@ -1,15 +1,3 @@
-/**
- * The wire-level (info) portion of `RestoredTarget`. SPEC.md §6, §6.3.
- *
- * The full `RestoredTarget` (see `interfaces.ts`) also carries a live
- * capability — `session` or `command` — which is a Cap'n Web object, not a
- * pass-by-value payload, so it cannot be zod-validated. This schema covers
- * exactly the by-value half: the discriminant and the `*Info` snapshot.
- *
- * SPEC.md §6: "discriminated: refs are opaque to callers" — the caller learns
- * what a ref pointed at only from `kind`.
- */
-
 import { z } from "zod";
 
 import { CommandInfoSchema } from "./command.js";

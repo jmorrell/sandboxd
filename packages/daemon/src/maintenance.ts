@@ -1,11 +1,8 @@
+
 /**
- * Runtime expiry and retention maintenance (SPEC.md §8.5, §13).
- *
- * Startup reconciliation handles everything that became due while sandboxd
- * was not running. This loop handles the same durable journal deadlines while
- * the daemon stays up. It deliberately uses the injected Clock: expiry tests
- * never wait for wall time, and changing the system clock is observed at the
- * next bounded sweep.
+ * Runtime expiry and retention loop. Startup recovery handles deadlines that
+ * elapsed while the daemon was down; this loop applies the same durable work
+ * while it remains running.
  */
 
 import type { Clock, TimerHandle } from "./clock.js";

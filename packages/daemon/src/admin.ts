@@ -1,24 +1,18 @@
 /**
- * `sandboxd-admin` — the daemon-side dev CLI. SPEC.md §8.7.
+ * Daemon-side operator CLI.
  *
- * §8.7: "`fence advance` (dev CLI) runs under the session mutex and increments
- * the generation."
- *
- * **Why this is not an RPC method.** Fence advance is the operator's tool for
+ * Fence advance is the operator's tool for
  * revoking write authority from *every* outstanding ref, including refs the
- * caller is holding. Exposing it over the protocol would make it a capability
- * — and a capability that can revoke all capabilities is exactly the ambient
- * authority §6 designs out ("The ONLY ambient methods" is `authenticate`). So
- * it runs against the journal directly, as a process the operator starts,
- * authorized by filesystem access to the 0700 state root (§12) rather than by
- * a grant.
+ * caller is holding. It intentionally runs directly against the journal and is
+ * authorized by filesystem access to the 0700 state root rather than an RPC
+ * capability.
  *
  * **Dev-only.** This tool assumes no daemon is concurrently writing: it opens
  * the journal itself and takes its own session mutex, which cannot coordinate
- * with a running daemon's mutex (§8.1 declares a single writer). Run it with
+ * with a running daemon's mutex. Run it with
  * the daemon stopped, or accept that a concurrent operation may have been
- * admitted under the old generation moments earlier — which §8.3 permits in
- * any case ("admitted operations finish").
+ * admitted under the old generation moments earlier. Already-admitted
+ * operations are allowed to finish.
  */
 
 import { parseArgs } from "node:util";
@@ -51,7 +45,7 @@ export interface AdminDependencies {
 export const ADMIN_USAGE = `sandboxd-admin <command> [options]
 
 Commands:
-  fence-advance --session <sessionId>   Increment a sandbox's fencing generation (SPEC.md §8.7)
+  fence-advance --session <sessionId>   Increment a sandbox's fencing generation
   prepare-image --repository <path>     Build .sandbox/Dockerfile or root Dockerfile and return its pinned OCI image
 
 Options:
@@ -145,8 +139,8 @@ export async function runAdmin(
     );
     return { ok: true, output: { sessionId, fencingGeneration: generation } };
   } catch (error) {
-    // Local operator tooling: the daemon's sanitization rules (§6.1) govern
-    // what crosses the *wire*, and nothing here does.
+    // This local operator tool does not cross the protocol boundary, but still
+    // reports only the stable error code.
     const code = error instanceof SandboxdException ? error.wire.code : "backend-failure";
     return { ok: false, output: { error: code } };
   } finally {
