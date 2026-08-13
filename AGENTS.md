@@ -23,3 +23,6 @@
 - The fake backend creates real detached host process groups. Test harnesses
   must call `FakeBackend.reapAll()` during disposal so managed commands cannot
   outlive a test run.
+- OpenCode invokes every export from a plugin entry module as a plugin. Keep
+  `packages/opencode-plugin/src/index.ts` default-only; export testable helpers
+  from sibling modules.
