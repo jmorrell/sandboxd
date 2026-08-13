@@ -379,7 +379,10 @@ export class FakeBackend implements SandboxBackend {
         if (!entry.isDirectory()) continue;
         const statePath = join(jobsRoot, entry.name, "state.json");
         if (!existsSync(statePath)) continue;
-        this.#heldJobStates.set(statePath, new Uint8Array(readFileSync(statePath)));
+        // `readFile` canonicalizes through `realpathSync`. Use the same key so
+        // macOS's `/var` -> `/private/var` alias cannot bypass the held test
+        // snapshot and expose a runner's later terminal state.
+        this.#heldJobStates.set(realpathSync(statePath), new Uint8Array(readFileSync(statePath)));
       }
     }
   }
