@@ -455,23 +455,24 @@ Node/Wrangler OCI image. After source materialization, run one fresh `npm ci`
 inside each new sandbox. Dependencies persist across ordinary stop/start and
 daemon recovery. Do not add shared caches or prepared golden VMs in this PoC.
 
-For the personal deployment, a repository-root `Dockerfile` is trusted build
-input and may define a repository-specific image. The preparation step builds
-it, resolves the result to a digest, and hands that digest to daemon-owned
-configuration; callers still do not submit arbitrary OCI references to
-`Machine.create`. Provider-specific machine definition formats are not part of
-the repository contract: sandboxd retains its resource, port, mount, secret,
-network, and lifecycle policy. `.sandboxd` remains reserved and cannot hold
-repository configuration.
+For the personal deployment, `.sandbox/Dockerfile` or a repository-root
+`Dockerfile` is trusted build input and may define a repository-specific image.
+When both exist, `.sandbox/Dockerfile` wins; either build uses the repository
+root as its context. The preparation step builds it, resolves the result to a
+digest, and hands that digest to daemon-owned configuration; callers still do
+not submit arbitrary OCI references to `Machine.create`. Provider-specific
+machine definition formats are not part of the repository contract: sandboxd
+retains its resource, port, mount, secret, network, and lifecycle policy.
+`.sandboxd` remains reserved and cannot hold repository configuration.
 
 `sandboxd-admin prepare-image` implements the Dockerfile path outside the
 long-running daemon. It accepts a trusted repository root, a pinned fallback,
 a tag-free registry repository, and a Linux platform; Buildx pushes the result
-and the command returns the registry's immutable manifest digest. If no root
-Dockerfile exists, it returns the fallback unchanged. A symlinked Dockerfile
-or repository-root `.sandboxd` path is rejected. This keeps Docker credentials
-and the Docker socket out of the service while preserving daemon-owned image
-selection.
+and the command returns the registry's immutable manifest digest. If neither
+Dockerfile exists, it returns the fallback unchanged. A symlinked `.sandbox`
+directory or Dockerfile, or any repository-root `.sandboxd` path, is rejected.
+This keeps Docker credentials and the Docker socket out of the service while
+preserving daemon-owned image selection.
 
 The preview server must listen on `0.0.0.0:8787`. The daemon returns the
 allocated loopback URL and mapped guest port. The mapping is fixed at create,
@@ -535,7 +536,8 @@ redaction, scope, expiry, and revocation behavior are explicit.
 
 Repository materialization intentionally does not interpret provider-specific
 machine definitions. The portable paths are the configured default image and
-an operator-prepared OCI image built from a trusted root Dockerfile.
+an operator-prepared OCI image built from a trusted `.sandbox/Dockerfile` or
+root Dockerfile.
 
 ## 14. Decisions still open
 

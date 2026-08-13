@@ -52,11 +52,11 @@ export const ADMIN_USAGE = `sandboxd-admin <command> [options]
 
 Commands:
   fence-advance --session <sessionId>   Increment a sandbox's fencing generation (SPEC.md §8.7)
-  prepare-image --repository <path>     Build a trusted root Dockerfile and return its pinned OCI image
+  prepare-image --repository <path>     Build .sandbox/Dockerfile or root Dockerfile and return its pinned OCI image
 
 Options:
   --state-root <path>         Defaults to $SANDBOXD_STATE_ROOT or ~/.local/state/sandboxd
-  --default-image <digest>    Pinned fallback used when the repository has no Dockerfile
+  --default-image <digest>    Pinned fallback used when the repository has no supported Dockerfile
   --image-repository <name>   Registry repository to push a Dockerfile build (no tag/digest)
   --platform <platform>       linux/amd64 or linux/arm64; defaults to the host architecture
 `;

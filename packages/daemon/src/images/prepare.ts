@@ -35,6 +35,40 @@ export interface PrepareRepositoryImageOptions {
   readonly runner?: ImageBuildRunner;
 }
 
+function selectDockerfile(repositoryRoot: string): string | null {
+  const sandboxDirectory = join(repositoryRoot, ".sandbox");
+  try {
+    const stat = lstatSync(sandboxDirectory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new Error("repository .sandbox must be a regular directory, not a symlink");
+    }
+    const sandboxDockerfile = join(sandboxDirectory, "Dockerfile");
+    try {
+      const dockerfileStat = lstatSync(sandboxDockerfile);
+      if (!dockerfileStat.isFile() || dockerfileStat.isSymbolicLink()) {
+        throw new Error(".sandbox/Dockerfile must be a regular file, not a symlink");
+      }
+      return sandboxDockerfile;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+
+  const rootDockerfile = join(repositoryRoot, "Dockerfile");
+  try {
+    const dockerfileStat = lstatSync(rootDockerfile);
+    if (!dockerfileStat.isFile() || dockerfileStat.isSymbolicLink()) {
+      throw new Error("root Dockerfile must be a regular file, not a symlink");
+    }
+    return rootDockerfile;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 function hostPlatform(): ImagePlatform {
   if (process.arch === "x64") return "linux/amd64";
   if (process.arch === "arm64") return "linux/arm64";
@@ -56,9 +90,10 @@ export const runImageBuild: ImageBuildRunner = async ({ command, args, cwd }) =>
 };
 
 /**
- * Detect and prepare the trusted repository-root Dockerfile. The long-running
- * daemon never receives the Docker socket: this explicit operator action
- * pushes a build and returns the immutable reference that daemon config uses.
+ * Detect and prepare the trusted repository Dockerfile, preferring
+ * `.sandbox/Dockerfile` over the root `Dockerfile`. The long-running daemon
+ * never receives the Docker socket: this explicit operator action pushes a
+ * build and returns the immutable reference that daemon config uses.
  */
 export async function prepareRepositoryImage(
   options: PrepareRepositoryImageOptions,
@@ -84,19 +119,8 @@ export async function prepareRepositoryImage(
     }
   }
 
-  const dockerfile = join(repositoryRoot, "Dockerfile");
-  let dockerfileStat;
-  try {
-    dockerfileStat = lstatSync(dockerfile);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return { source: "configured-default", image: options.defaultImage };
-    }
-    throw error;
-  }
-  if (!dockerfileStat.isFile() || dockerfileStat.isSymbolicLink()) {
-    throw new Error("root Dockerfile must be a regular file, not a symlink");
-  }
+  const dockerfile = selectDockerfile(repositoryRoot);
+  if (dockerfile === null) return { source: "configured-default", image: options.defaultImage };
 
   const imageRepository = options.imageRepository;
   if (imageRepository === undefined || !IMAGE_REPOSITORY_PATTERN.test(imageRepository)) {

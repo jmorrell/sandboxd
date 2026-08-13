@@ -112,10 +112,11 @@ a time. The dev grant is authority and is part of the backup.
 
 ## Trusted repository image definitions
 
-This is a personal deployment, so a repository-defined root `Dockerfile` is
-trusted build input. Image preparation is an operator action: the long-running
-daemon does not need access to a Docker socket, and the RPC still has no image
-selection field.
+This is a personal deployment, so a repository-defined `.sandbox/Dockerfile`
+or root `Dockerfile` is trusted build input. `.sandbox/Dockerfile` takes
+precedence when both exist, and the repository root remains the build context.
+Image preparation is an operator action: the long-running daemon does not need
+access to a Docker socket, and the RPC still has no image selection field.
 
 The builder needs Docker Buildx and registry credentials with push access. Run
 this from the built sandboxd checkout (the repository being prepared may be
@@ -129,11 +130,11 @@ node packages/daemon/dist/bin/sandboxd-admin.js prepare-image \
   --platform linux/amd64
 ```
 
-Use `linux/amd64` for `debian-mbp`. The command detects only a regular root
-`Dockerfile`; symlinked Dockerfiles and repositories containing the reserved
-`.sandboxd` path are rejected. It runs a single-platform `docker buildx build
---push`, reads the registry manifest digest from Buildx metadata, and prints
-JSON like:
+Use `linux/amd64` for `debian-mbp`. The command first checks for a regular
+`.sandbox/Dockerfile`, then a regular root `Dockerfile`. A symlinked `.sandbox`
+directory or Dockerfile, and repositories containing the reserved `.sandboxd`
+path, are rejected. It runs a single-platform `docker buildx build --push`,
+reads the registry manifest digest from Buildx metadata, and prints JSON like:
 
 ```json
 {
@@ -149,23 +150,25 @@ tag may move on later builds; sandboxd consumes only the returned immutable
 digest. Docker's existing credential store supplies registry authentication;
 sandboxd neither reads nor records those credentials.
 
-If the root has no Dockerfile, `--image-repository` may be omitted. The command
+If neither Dockerfile exists, `--image-repository` may be omitted. The command
 returns `{"source":"configured-default", ...}` with the unchanged pinned
 default image, and the normal workflow runs a fresh `npm ci` after upload.
 
 The resulting materialization policy is:
 
-1. A root `Dockerfile` may build the repository environment. The build occurs
-   as an explicit preparation step and produces an OCI image.
+1. `.sandbox/Dockerfile`, or the root `Dockerfile` when it is absent, may build
+   the repository environment. The build occurs as an explicit preparation
+   step and produces an OCI image using the repository root as its context.
 2. sandboxd resolves that result to a digest and records/selects the digest as
    daemon configuration. RPC callers still cannot submit arbitrary image
    references.
-3. Without a Dockerfile, use the configured Node/Wrangler base image and run a
-   fresh `npm ci` after workspace upload.
+3. Without either Dockerfile, use the configured Node/Wrangler base image and
+   run a fresh `npm ci` after workspace upload.
 
 `.sandboxd` remains reserved for daemon workspace metadata and is rejected in
 uploaded/downloaded archives. The optional repository environment definition
-is therefore the root `Dockerfile`, not content under `.sandboxd`.
+is therefore `.sandbox/Dockerfile` or the root `Dockerfile`, not content under
+`.sandboxd`.
 
 Dockerfile detection, building, and digest resolution are implemented by
 `sandboxd-admin prepare-image`. sandboxd does not interpret provider-specific
