@@ -97,13 +97,23 @@ function dependencies(overrides: Partial<SandboxdPluginDependencies> = {}) {
 }
 
 describe("sandboxd OpenCode plugin", () => {
-  it("registers one uniquely named tool", async () => {
+  it("registers diagnostic tools and guest-only built-in overrides", async () => {
     const fixture = dependencies();
     fixture.control.listSandboxes = vi.fn(async () => []);
     const hooks = await createSandboxdPlugin(fixture.value)(pluginInput());
 
-    expect(Object.keys(hooks.tool ?? {})).toEqual([SANDBOXD_CAPABILITIES_TOOL, SANDBOXD_RUN_TOOL]);
-    expect(hooks.tool).not.toHaveProperty("bash");
+    expect(Object.keys(hooks.tool ?? {})).toEqual([
+      SANDBOXD_CAPABILITIES_TOOL,
+      SANDBOXD_RUN_TOOL,
+      "bash",
+      "read",
+      "write",
+      "edit",
+      "ls",
+      "glob",
+      "grep",
+    ]);
+    expect(hooks["experimental.chat.system.transform"]).toBeTypeOf("function");
     await hooks.dispose?.();
   });
 

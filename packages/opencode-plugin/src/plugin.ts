@@ -13,6 +13,16 @@ import {
   SandboxdSessionManager,
   type SandboxSessionContext,
 } from "./session-manager.js";
+import {
+  createSandboxdBashTool,
+  createSandboxdEditTool,
+  createSandboxdGlobTool,
+  createSandboxdGrepTool,
+  createSandboxdLsTool,
+  createSandboxdReadTool,
+  createSandboxdWriteTool,
+  sandboxdSystemPromptTransform,
+} from "./tools.js";
 
 export const SANDBOXD_CAPABILITIES_TOOL = "sandboxd_capabilities";
 export const SANDBOXD_RUN_TOOL = "sandboxd_run";
@@ -171,6 +181,19 @@ export function createSandboxdPlugin(
       tool: {
         [SANDBOXD_CAPABILITIES_TOOL]: createSandboxdCapabilitiesTool(dependencies),
         [SANDBOXD_RUN_TOOL]: createSandboxdRunTool(manager, projectId),
+        // Reuse OpenCode's standard names so the agent's normal repository
+        // workflow remains guest-only. Every tool resolves the session by its
+        // durable tags through the same manager.
+        bash: createSandboxdBashTool(manager, projectId),
+        read: createSandboxdReadTool(manager, projectId),
+        write: createSandboxdWriteTool(manager, projectId),
+        edit: createSandboxdEditTool(manager, projectId),
+        ls: createSandboxdLsTool(manager, projectId),
+        glob: createSandboxdGlobTool(manager, projectId),
+        grep: createSandboxdGrepTool(manager, projectId),
+      },
+      "experimental.chat.system.transform": async (_input, output) => {
+        sandboxdSystemPromptTransform(_input, output);
       },
       event: async ({ event }) => {
         if (event.type !== "session.deleted") return;
