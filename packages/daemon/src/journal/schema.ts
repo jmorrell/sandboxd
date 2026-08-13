@@ -212,6 +212,22 @@ export const MIGRATIONS: readonly ((db: DatabaseSync) => void)[] = [
   (db) => {
     db.exec(MIGRATION_1);
   },
+  (db) => {
+    db.exec(`
+      ALTER TABLE sandboxes ADD COLUMN description TEXT NOT NULL DEFAULT '';
+      ALTER TABLE sandboxes ADD COLUMN repository TEXT;
+      ALTER TABLE sandboxes ADD COLUMN tags_json TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE sandboxes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE sandboxes ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0;
+      UPDATE sandboxes
+         SET updated_at = created_at,
+             last_activity_at = created_at;
+      CREATE INDEX sandboxes_by_owner_repository_activity
+          ON sandboxes (owner_id, repository, last_activity_at DESC);
+      CREATE INDEX sandboxes_by_last_activity_at
+          ON sandboxes (last_activity_at);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

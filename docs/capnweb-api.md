@@ -42,6 +42,8 @@ Bootstrap
   authenticate(grant)
     -> SandboxControl
          create(request) -> SandboxSession + session sturdy ref
+         listSandboxes(filter)
+         open(sessionId)  -> SandboxSession
          restore(ref)    -> SandboxSession or Command
          capabilities()
 
@@ -61,6 +63,8 @@ against strict Zod schemas at the RPC boundary.
 ```ts
 interface SandboxControl {
   create(request: CreateSandboxRequest): Promise<CreatedSandbox>;
+  listSandboxes(request?: ListSandboxesRequest): Promise<SandboxSummary[]>;
+  open(sessionId: string): Promise<OpenedSandbox>;
   restore(ref: string): Promise<RestoredTarget>;
   capabilities(): Promise<BackendCapabilities>;
 }
@@ -76,10 +80,18 @@ type RestoredTarget =
   | { kind: "command"; command: Command; info: CommandInfo };
 ```
 
-`create` accepts `{ operationId, ttlSeconds?, exposePorts? }`. TTL defaults to
-four hours and must not exceed 24 hours. `exposePorts`, when present, contains
+`create` accepts `{ operationId, ttlSeconds?, exposePorts?, description?, repository?, tags? }`. TTL defaults to
+30 days and must not exceed 30 days. Meaningful activity refreshes that expiry
+window. `exposePorts`, when present, contains
 at most `{ guest: 8787 }`. The result includes both a live session capability
 and its durable sturdy ref.
+
+Creation may also set `description`, `repository`, and bounded string `tags`.
+`listSandboxes` returns summaries owned by the authenticated principal, ordered
+by recent activity. Repository matching is exact; every requested tag key and
+value must match. Optional state filters are also supported. `open` returns a
+new full-permission live session capability for an owned, non-destroyed
+sandbox without minting or disclosing a sturdy ref.
 
 `restore` is available only after authentication. It returns a fresh target
 after checking the opaque ref, owner, revocation, and expiry. Malformed,
@@ -120,7 +132,8 @@ interface BackendCapabilities {
   };
   secrets: { injection: false };
   limits: {
-    maxSandboxes: number; maxCommandSeconds: number;
+    maxRetainedSandboxes: number; maxRunningSandboxes: number;
+    maxCommandSeconds: number;
     maxConcurrentCommandsPerSandbox: number;
   };
 }
@@ -131,6 +144,7 @@ interface BackendCapabilities {
 ```ts
 interface SandboxSession {
   inspect(): Promise<SandboxInfo>;
+  updateMetadata(request: UpdateSandboxMetadataRequest): Promise<SandboxInfo>;
   startCommand(request: ExecRequest): Promise<StartedCommand>;
   listCommands(): Promise<CommandInfo[]>;
   command(commandId: string): Promise<Command>;
@@ -146,6 +160,11 @@ interface SandboxSession {
   destroy(request: DestroySandboxRequest): Promise<DestroyResult>;
 }
 ```
+
+`updateMetadata` replaces the description, optional repository identity, and
+tag map as an idempotent mutation. Descriptions are limited to 4 KiB. Tags are
+limited to 32 entries, 64-byte lowercase keys, and 256-byte values. Metadata is
+daemon-owned discovery data and is never executed.
 
 `SandboxInfo` contains `sessionId`, `displayName`, lifecycle `state`, optional
 `stateReasonCode`, configured and optionally observed resources, declared
@@ -226,7 +245,7 @@ Every public method checks its required permission. Session methods map in the
 expected way: inspection and exposed-port lookup require `inspect`, command
 launch requires `exec`, command discovery requires `command.read`, workspace
 methods require their corresponding read/write permission, and start, stop,
-and destroy require `lifecycle`. Command inspection, waiting, and output
+destroy, and metadata updates require `lifecycle`. Command inspection, waiting, and output
 require `command.read`; cancellation requires `command.cancel`.
 
 Sturdy refs have the form `sr_<base64url of 32 random bytes>`. Only a hash is

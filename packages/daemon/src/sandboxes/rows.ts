@@ -1,8 +1,8 @@
 
 import type { DatabaseSync } from "node:sqlite";
 
-import type { ErrorCode, SandboxInfo, SandboxState } from "@sandboxd/protocol";
-import { SandboxInfoSchema, createSandboxdError } from "@sandboxd/protocol";
+import type { ErrorCode, SandboxInfo, SandboxState, SandboxSummary, SandboxTags } from "@sandboxd/protocol";
+import { SandboxInfoSchema, SandboxSummarySchema, SandboxTagsSchema, createSandboxdError } from "@sandboxd/protocol";
 
 import { failure } from "../errors.js";
 
@@ -24,6 +24,30 @@ export interface SandboxRow {
   readonly expires_at: number;
   readonly destroyed_at: number | null;
   readonly last_error_code: ErrorCode | null;
+  readonly description: string;
+  readonly repository: string | null;
+  readonly tags_json: string;
+  readonly updated_at: number;
+  readonly last_activity_at: number;
+}
+
+export function sandboxTags(row: SandboxRow): SandboxTags {
+  return SandboxTagsSchema.parse(JSON.parse(row.tags_json));
+}
+
+export function toSandboxSummary(row: SandboxRow): SandboxSummary {
+  const summary: SandboxSummary = {
+    sessionId: row.session_id,
+    displayName: row.display_name,
+    description: row.description,
+    tags: sandboxTags(row),
+    state: row.state,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastActivityAt: row.last_activity_at,
+  };
+  if (row.repository !== null) summary.repository = row.repository;
+  return SandboxSummarySchema.parse(summary);
 }
 
 export const SELECT_SANDBOX = `SELECT * FROM sandboxes WHERE session_id = ?`;

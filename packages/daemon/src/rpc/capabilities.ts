@@ -103,7 +103,8 @@ export function buildCapabilities(
     network,
     secrets: { injection: false },
     limits: {
-      maxSandboxes: config.maxSandboxes,
+      maxRetainedSandboxes: config.maxRetainedSandboxes,
+      maxRunningSandboxes: config.maxRunningSandboxes,
       maxCommandSeconds: TIMEOUT_SECONDS_MAX,
       maxConcurrentCommandsPerSandbox: maxConcurrentCommands(backend),
     },

@@ -62,8 +62,10 @@ were safe.
 
 ## Lifecycle, recovery, and maintenance
 
-Sandbox rows use explicit stable and transitional states. Creation reserves
-capacity and a host port before creating a machine. Stop settles commands
+Sandbox rows use explicit stable and transitional states. Retained-disk and
+running-VM admission are separate: stopped sandboxes retain their writable
+disk without consuming a running slot or RAM reservation. Creation reserves
+both kinds of capacity and a host port before creating a machine. Stop settles commands
 before stopping the guest. Explicit destruction settles commands, normally
 writes a final workspace checkpoint, deletes the machine, releases its port,
 revokes capabilities, and only then marks the sandbox destroyed. Callers may
@@ -85,8 +87,10 @@ idempotent even when a machine is already absent. A machine deletion that does
 not settle within its deadline is parked for later recovery instead of being
 reported as successful.
 
-While the daemon remains running, a 60-second maintenance loop finds expired
-sandboxes and invokes the same destruction path, then performs the same
+While the daemon remains running, a 60-second maintenance loop stops ready
+sandboxes after 60 seconds without meaningful activity, preserving their disk.
+It separately finds sandboxes whose 30-day activity-based expiry elapsed and
+invokes the same destruction path, then performs the same
 idempotent retention work as startup recovery. Failures are isolated so one
 sandbox cannot prevent the remainder of the sweep; durable cleanup is retried
 on the next sweep or restart. Checkpoints and command artifacts default to

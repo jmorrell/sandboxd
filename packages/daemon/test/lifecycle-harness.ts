@@ -63,10 +63,12 @@ export const CONTRACT_BACKENDS: readonly BackendFixture[] = [FAKE_BACKEND_FIXTUR
 export interface LifecycleHarnessOptions {
   readonly backendFixture?: BackendFixture;
   readonly hostTotalMb?: number;
-  readonly maxSandboxes?: number;
+  readonly maxRetainedSandboxes?: number;
+  readonly maxRunningSandboxes?: number;
   readonly retentionDays?: number;
   readonly ledgerRetentionDays?: number;
   readonly ttlSecondsDefault?: number;
+  readonly idleStopAfterMs?: number;
   readonly deleteMachineTimeoutMs?: number;
   readonly hostMemAvailableMb?: () => number;
   readonly resourceAllocation?: { cpus: number; memoryMb: number; storageGb: number };
@@ -108,8 +110,11 @@ function build(
     stateRoot,
     hostTotalMb: options.hostTotalMb ?? 16_384,
   };
-  if (options.maxSandboxes !== undefined) {
-    configInit = { ...configInit, maxSandboxes: options.maxSandboxes };
+  if (options.maxRetainedSandboxes !== undefined) {
+    configInit = { ...configInit, maxRetainedSandboxes: options.maxRetainedSandboxes };
+  }
+  if (options.maxRunningSandboxes !== undefined) {
+    configInit = { ...configInit, maxRunningSandboxes: options.maxRunningSandboxes };
   }
   if (options.retentionDays !== undefined) {
     configInit = { ...configInit, retentionDays: options.retentionDays };
@@ -119,6 +124,9 @@ function build(
   }
   if (options.ttlSecondsDefault !== undefined) {
     configInit = { ...configInit, ttlSecondsDefault: options.ttlSecondsDefault };
+  }
+  if (options.idleStopAfterMs !== undefined) {
+    configInit = { ...configInit, idleStopAfterMs: options.idleStopAfterMs };
   }
   if (options.deleteMachineTimeoutMs !== undefined) {
     configInit = { ...configInit, deleteMachineTimeoutMs: options.deleteMachineTimeoutMs };

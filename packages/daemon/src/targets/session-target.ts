@@ -9,6 +9,7 @@ import type {
   SandboxInfo,
   WorkspaceRevision,
   WorkspaceCheckpoint,
+  UpdateSandboxMetadataRequest,
 } from "@sandboxd/protocol";
 import { CheckpointIdSchema, OperationIdSchema, createSandboxdError } from "@sandboxd/protocol";
 
@@ -27,6 +28,7 @@ import type { WorkspaceService } from "../workspaces/service.js";
  */
 export const SESSION_PERMISSIONS = Object.freeze({
   inspect: "inspect",
+  updateMetadata: "lifecycle",
   startCommand: "exec",
   command: "command.read",
   putWorkspace: "workspace.write",
@@ -147,6 +149,16 @@ export class SessionTarget {
   async inspect(): Promise<SandboxInfo> {
     this.#require(SESSION_PERMISSIONS.inspect);
     return this.#ctx.service.inspect(this.#state.sessionId);
+  }
+
+  async updateMetadata(request: UpdateSandboxMetadataRequest): Promise<SandboxInfo> {
+    this.#require(SESSION_PERMISSIONS.updateMetadata);
+    return this.#ctx.service.updateMetadata({
+      ownerId: this.#state.ownerId,
+      sessionId: this.#state.sessionId,
+      fencingGeneration: this.#state.refGeneration,
+      ...request,
+    });
   }
 
   async exposedPort(_guestPort: 8787): Promise<ExposedPort> {

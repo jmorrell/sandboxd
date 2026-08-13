@@ -11,6 +11,9 @@ import type {
   PutWorkspaceRequest,
   ExposedPort,
   SandboxInfo,
+  SandboxSummary,
+  ListSandboxesRequest,
+  UpdateSandboxMetadataRequest,
   WorkspaceRevision,
   WorkspaceCheckpoint,
 } from "@sandboxd/protocol";
@@ -24,6 +27,9 @@ import {
   CheckpointIdSchema,
   OperationIdSchema,
   SturdyRefSchema,
+  SandboxIdSchema,
+  ListSandboxesRequestSchema,
+  UpdateSandboxMetadataRequestSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -32,7 +38,7 @@ import type { Clock } from "../clock.js";
 import { failure } from "../errors.js";
 import type { Journal } from "../journal/db.js";
 import type { CommandService } from "../commands/service.js";
-import type { SandboxService } from "../sandboxes/service.js";
+import { FULL_SESSION_POLICY, type SandboxService } from "../sandboxes/service.js";
 import type { WorkspaceService } from "../workspaces/service.js";
 import type { JsonValue } from "../json.js";
 import { SANDBOXD_ATTRIBUTES, definedAttributes } from "../telemetry/index.js";
@@ -40,7 +46,7 @@ import type { RpcSessionTelemetry } from "../telemetry/index.js";
 import type { CommandTarget } from "../targets/command-target.js";
 import type { RestoreDeps } from "../targets/restore.js";
 import { restoreTarget } from "../targets/restore.js";
-import type { SessionTarget } from "../targets/session-target.js";
+import { SessionTarget } from "../targets/session-target.js";
 import type { CallLimiter } from "./call-limiter.js";
 import { SandboxdRpcError, guard, toRpcError } from "./wire-errors.js";
 
@@ -200,6 +206,11 @@ export interface CreatedSandboxResponse {
   readonly info: SandboxInfo;
 }
 
+export interface OpenedSandboxResponse {
+  readonly session: SessionRpcTarget;
+  readonly info: SandboxInfo;
+}
+
 interface DestroyTargetRequest {
   operationId: string;
   discardWorkspace?: boolean;
@@ -238,6 +249,39 @@ export class SandboxControlTarget extends RpcTarget {
         ),
         sessionRef: created.sessionRef,
         info: created.info,
+      };
+    });
+  }
+
+  listSandboxes(request?: JsonValue): Promise<SandboxSummary[]> {
+    return guard(this.#connection.calls, controlCall("listSandboxes", this.#ownerId, this.#connection.telemetry), () => {
+      const req = validate<ListSandboxesRequest>(
+        ListSandboxesRequestSchema,
+        request ?? {},
+        "list-sandboxes-request-invalid",
+      );
+      return this.#ctx.service.listSandboxes(this.#ownerId, req);
+    });
+  }
+
+  open(sessionId: JsonValue): Promise<OpenedSandboxResponse> {
+    return guard(this.#connection.calls, controlCall("open", this.#ownerId, this.#connection.telemetry), () => {
+      const id = validate<string>(SandboxIdSchema, sessionId, "session-id-invalid");
+      const info = this.#ctx.service.open(this.#ownerId, id);
+      const generation = this.#ctx.journal.queryOne<{ fencing_generation: number }>(
+        `SELECT fencing_generation FROM sandboxes WHERE session_id = ? AND owner_id = ?`,
+        id,
+        this.#ownerId,
+      )?.fencing_generation;
+      if (generation === undefined) {
+        throw failure(createSandboxdError("invalid-reference"), { internalReason: "session-open-unusable" });
+      }
+      return {
+        session: new SessionRpcTarget(this.#ctx, this.#connection, new SessionTarget(
+          targetContext(this.#ctx),
+          { ownerId: this.#ownerId, sessionId: id, policy: [...FULL_SESSION_POLICY], refGeneration: generation },
+        )),
+        info,
       };
     });
   }
@@ -334,6 +378,17 @@ export class SessionRpcTarget extends RpcTarget {
   inspect(): Promise<SandboxInfo> {
     return guard(this.#connection.calls, sessionCall("inspect", this.#target, this.#connection.telemetry), () =>
       this.#target.inspect());
+  }
+
+  updateMetadata(request: JsonValue): Promise<SandboxInfo> {
+    return guard(this.#connection.calls, sessionCall("updateMetadata", this.#target, this.#connection.telemetry), () => {
+      const req = validate<UpdateSandboxMetadataRequest>(
+        UpdateSandboxMetadataRequestSchema,
+        request,
+        "update-metadata-request-invalid",
+      );
+      return this.#target.updateMetadata(req);
+    });
   }
 
   exposedPort(guestPort: JsonValue): Promise<ExposedPort> {

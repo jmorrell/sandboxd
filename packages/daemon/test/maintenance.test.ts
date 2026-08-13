@@ -27,6 +27,8 @@ describe("runtime expiry and GC maintenance", () => {
       journal: h.journal,
       clock: h.clock,
       expire: (sessionId) => h.service.expire(sessionId),
+      stopIdle: (sessionId, idleBefore) => h.service.stopIdle(sessionId, idleBefore),
+      idleStopAfterMs: h.config.idleStopAfterMs,
       collectGarbage: async () => {
         gcRuns += 1;
         return reconciler.garbageCollect();
@@ -35,7 +37,12 @@ describe("runtime expiry and GC maintenance", () => {
     loop.start();
 
     h.clock.advance(MAINTENANCE_INTERVAL_MS);
-    await eventually(async () => (await h.service.inspect(created.sessionId)).state === "destroyed");
+    await eventually(
+      () => h.journal.queryOne<{ state: string }>(
+        `SELECT state FROM sandboxes WHERE session_id = ?`,
+        created.sessionId,
+      )?.state === "destroyed",
+    );
     expect(gcRuns).toBe(1);
     expect(h.clock.pendingTimerCount).toBe(1);
 
@@ -55,6 +62,8 @@ describe("runtime expiry and GC maintenance", () => {
         expiryAttempts += 1;
         throw new Error("injected expiry failure");
       },
+      stopIdle: async () => null,
+      idleStopAfterMs: h.config.idleStopAfterMs,
       collectGarbage: async () => {
         gcRuns += 1;
         return emptyGcReport();
@@ -72,7 +81,58 @@ describe("runtime expiry and GC maintenance", () => {
     expect(expiryAttempts).toBe(2);
     await loop.stop();
   });
+
+  it("stops an idle sandbox after 60 seconds while preserving its disk", async () => {
+    const h = createLifecycleHarness({ ttlSecondsDefault: 3_600, idleStopAfterMs: 60_000 });
+    disposers.push(() => h.dispose());
+    const created = await h.service.create("owner-dev", createRequest("create-idle"));
+    const loop = new MaintenanceLoop({
+      journal: h.journal,
+      clock: h.clock,
+      expire: (sessionId) => h.service.expire(sessionId),
+      stopIdle: (sessionId, idleBefore) => h.service.stopIdle(sessionId, idleBefore),
+      idleStopAfterMs: h.config.idleStopAfterMs,
+      collectGarbage: async () => emptyGcReport(),
+    });
+    loop.start();
+
+    h.clock.advance(60_000);
+    await eventually(
+      () => h.journal.queryOne<{ state: string }>(
+        `SELECT state FROM sandboxes WHERE session_id = ?`,
+        created.sessionId,
+      )?.state === "stopped",
+    );
+    expect(await h.backend.listDisks()).toHaveLength(1);
+    expect(await h.backend.probeMachine(rowMachineName(h, created.sessionId))).toBe("stopped");
+    await loop.stop();
+  });
+
+  it("meaningful activity extends expiry and the idle-stop deadline", async () => {
+    const h = createLifecycleHarness({ ttlSecondsDefault: 120, idleStopAfterMs: 60_000 });
+    disposers.push(() => h.dispose());
+    const created = await h.service.create("owner-dev", createRequest("create-active"));
+    h.clock.advance(30_000);
+    await h.service.inspect(created.sessionId);
+    const touched = h.journal.queryOne<{ last_activity_at: number; expires_at: number }>(
+      `SELECT last_activity_at, expires_at FROM sandboxes WHERE session_id = ?`,
+      created.sessionId,
+    );
+    expect(touched?.last_activity_at).toBe(h.clock.now());
+    expect(touched?.expires_at).toBe(h.clock.now() + 120_000);
+    expect(await h.service.stopIdle(created.sessionId, h.clock.now() - 60_000)).toBeNull();
+  });
 });
+
+function rowMachineName(
+  h: ReturnType<typeof createLifecycleHarness>,
+  sessionId: string,
+): string {
+  return h.journal.queryOne<{ machine_name: string }>(
+    `SELECT machine_name FROM sandboxes WHERE session_id = ?`,
+    sessionId,
+  )!.machine_name;
+}
 
 function emptyGcReport(): ReconcileReport["gc"] {
   return {

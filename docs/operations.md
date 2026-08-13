@@ -68,9 +68,11 @@ live under the service's `XDG_DATA_HOME` and `XDG_CACHE_HOME`; do not run the
 daemon sometimes as `root` and sometimes as `sandboxd`, because those users
 would see different machine stores.
 
-Runtime maintenance checks durable expiry deadlines every 60 seconds and then
-runs checkpoint, ref, operation-ledger, command-spool, machine, disk, and port
-retention. Startup reconciliation runs the same cleanup before opening the RPC
+Runtime maintenance runs every 60 seconds. It stops ready sandboxes that have
+been idle for 60 seconds while retaining their disks, destroys sandboxes after
+30 days without meaningful activity, and then runs checkpoint, ref,
+operation-ledger, command-spool, machine, disk, and port retention. Startup
+reconciliation performs durable expiry and cleanup before opening the RPC
 socket. A failed cleanup remains journaled and is retried at the next pass or
 restart.
 

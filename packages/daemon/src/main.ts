@@ -167,6 +167,8 @@ export function createDaemon(options: DaemonOptions): Daemon {
     journal,
     clock,
     expire: (sessionId) => service.expire(sessionId),
+    stopIdle: (sessionId, idleBefore) => service.stopIdle(sessionId, idleBefore),
+    idleStopAfterMs: config.idleStopAfterMs,
     collectGarbage: () => maintenanceReconciler.garbageCollect(),
   });
 

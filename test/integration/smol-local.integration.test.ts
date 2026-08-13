@@ -198,7 +198,8 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
       stateRoot,
       machineImage: image!,
       hostTotalMb: 16_384,
-      maxSandboxes: 1,
+      maxRetainedSandboxes: 1,
+      maxRunningSandboxes: 1,
       resourceAllocation: { cpus: 1, memoryMb: 1024, storageGb: 4 },
     });
     let daemon = createDaemon({ config, backend: new SmolLocalBackend() });
@@ -252,7 +253,8 @@ describe.runIf(enabled && image !== undefined)("sandboxd real acceptance", () =>
         signals: true,
       });
       expect(capabilities.limits).toMatchObject({
-        maxSandboxes: 1,
+        maxRetainedSandboxes: 1,
+        maxRunningSandboxes: 1,
         maxConcurrentCommandsPerSandbox: 8,
       });
 

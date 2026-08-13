@@ -20,6 +20,8 @@ export interface MaintenanceDeps {
   readonly journal: Journal;
   readonly clock: Clock;
   readonly expire: (sessionId: string) => Promise<DestroyResult | null>;
+  readonly stopIdle: (sessionId: string, idleBefore: number) => Promise<unknown>;
+  readonly idleStopAfterMs: number;
   readonly collectGarbage: () => Promise<ReconcileReport["gc"]>;
 }
 
@@ -27,6 +29,8 @@ export class MaintenanceLoop {
   readonly #journal: Journal;
   readonly #clock: Clock;
   readonly #expire: MaintenanceDeps["expire"];
+  readonly #stopIdle: MaintenanceDeps["stopIdle"];
+  readonly #idleStopAfterMs: number;
   readonly #collectGarbage: MaintenanceDeps["collectGarbage"];
   #timer: TimerHandle | null = null;
   #running: Promise<void> | null = null;
@@ -36,6 +40,8 @@ export class MaintenanceLoop {
     this.#journal = deps.journal;
     this.#clock = deps.clock;
     this.#expire = deps.expire;
+    this.#stopIdle = deps.stopIdle;
+    this.#idleStopAfterMs = deps.idleStopAfterMs;
     this.#collectGarbage = deps.collectGarbage;
   }
 
@@ -69,6 +75,28 @@ export class MaintenanceLoop {
     const startedAt = performance.now();
     try {
       return await withWideSpan("sandboxd.maintenance", { parentContext: ROOT_CONTEXT }, async (span) => {
+        const idleBefore = this.#clock.now() - this.#idleStopAfterMs;
+        const idleRows = this.#journal.queryAll<{ session_id: string }>(
+          `SELECT session_id FROM sandboxes
+            WHERE state = 'ready' AND last_activity_at <= ?
+              AND NOT EXISTS (
+                SELECT 1 FROM commands
+                 WHERE commands.session_id = sandboxes.session_id
+                   AND commands.state IN ('accepted', 'running', 'cancel_requested')
+              )
+            ORDER BY last_activity_at, session_id`,
+          idleBefore,
+        );
+        let idleStopped = 0;
+        let idleStopFailed = 0;
+        for (const row of idleRows) {
+          try {
+            const result = await this.#stopIdle(row.session_id, idleBefore);
+            if (result !== null) idleStopped += 1;
+          } catch {
+            idleStopFailed += 1;
+          }
+        }
         const rows = this.#journal.queryAll<{ session_id: string }>(
           `SELECT session_id FROM sandboxes
             WHERE state IN ('ready', 'stopped') AND expires_at <= ?
@@ -120,6 +148,9 @@ export class MaintenanceLoop {
           : "partial";
         span.setAttributes({
           "sandboxd.maintenance.overdue": rows.length,
+          "sandboxd.maintenance.idle_candidates": idleRows.length,
+          "sandboxd.maintenance.idle_stopped": idleStopped,
+          "sandboxd.maintenance.idle_stop_failed": idleStopFailed,
           "sandboxd.maintenance.expired": expired,
           "sandboxd.maintenance.expire_failed": expireFailed,
           "sandboxd.maintenance.final_checkpoint_committed": finalCheckpointCommitted,

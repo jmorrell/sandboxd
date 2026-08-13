@@ -25,7 +25,10 @@ export interface DaemonConfig {
 
   readonly hostTotalMb: number;
   readonly hostReserveMb: number;
-  readonly maxSandboxes: number;
+  /** Sandboxes whose durable disk is retained, including stopped sandboxes. */
+  readonly maxRetainedSandboxes: number;
+  /** Sandboxes that may hold a running VM and consume host RAM. */
+  readonly maxRunningSandboxes: number;
   readonly minHostMemAvailableMb: number;
   /** Resource allocation used for every sandbox; callers cannot override it. */
   readonly resourceAllocation: ResourceMaxima;
@@ -40,6 +43,7 @@ export interface DaemonConfig {
   readonly stopSettleTimeoutMs: number;
   readonly commandTimeoutSecondsDefault: number;
   readonly finalCheckpointTimeoutMs: number;
+  readonly idleStopAfterMs: number;
 
   readonly retentionDays: number;
   readonly ledgerRetentionDays: number;
@@ -51,7 +55,8 @@ export interface DaemonConfig {
 
 export const DAEMON_CONFIG_DEFAULTS = Object.freeze({
   hostReserveMb: 4096,
-  maxSandboxes: 2,
+  maxRetainedSandboxes: 20,
+  maxRunningSandboxes: 2,
   minHostMemAvailableMb: 2048,
   resourceAllocation: Object.freeze({
     cpus: SANDBOX_RESOURCE_BOUNDS.cpus.max,
@@ -64,6 +69,7 @@ export const DAEMON_CONFIG_DEFAULTS = Object.freeze({
   stopSettleTimeoutMs: 10_000,
   commandTimeoutSecondsDefault: 300,
   finalCheckpointTimeoutMs: 120_000,
+  idleStopAfterMs: 60_000,
   retentionDays: 7,
   ledgerRetentionDays: 90,
   previewHostPortRange: Object.freeze({
@@ -87,7 +93,10 @@ export function createDaemonConfig(init: DaemonConfigInit): DaemonConfig {
     stateRoot: init.stateRoot,
     hostTotalMb: init.hostTotalMb ?? detectHostTotalMb(),
     hostReserveMb: init.hostReserveMb ?? DAEMON_CONFIG_DEFAULTS.hostReserveMb,
-    maxSandboxes: init.maxSandboxes ?? DAEMON_CONFIG_DEFAULTS.maxSandboxes,
+    maxRetainedSandboxes:
+      init.maxRetainedSandboxes ?? DAEMON_CONFIG_DEFAULTS.maxRetainedSandboxes,
+    maxRunningSandboxes:
+      init.maxRunningSandboxes ?? DAEMON_CONFIG_DEFAULTS.maxRunningSandboxes,
     minHostMemAvailableMb:
       init.minHostMemAvailableMb ?? DAEMON_CONFIG_DEFAULTS.minHostMemAvailableMb,
     resourceAllocation: Object.freeze(
@@ -104,6 +113,7 @@ export function createDaemonConfig(init: DaemonConfigInit): DaemonConfig {
       init.commandTimeoutSecondsDefault ?? DAEMON_CONFIG_DEFAULTS.commandTimeoutSecondsDefault,
     finalCheckpointTimeoutMs:
       init.finalCheckpointTimeoutMs ?? DAEMON_CONFIG_DEFAULTS.finalCheckpointTimeoutMs,
+    idleStopAfterMs: init.idleStopAfterMs ?? DAEMON_CONFIG_DEFAULTS.idleStopAfterMs,
     retentionDays: init.retentionDays ?? DAEMON_CONFIG_DEFAULTS.retentionDays,
     ledgerRetentionDays: init.ledgerRetentionDays ?? DAEMON_CONFIG_DEFAULTS.ledgerRetentionDays,
     previewHostPortRange: Object.freeze(

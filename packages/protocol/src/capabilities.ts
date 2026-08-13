@@ -55,7 +55,8 @@ export const BackendCapabilitiesSchema = z.strictObject({
   }),
   secrets: z.strictObject({ injection: z.literal(false) }),
   limits: z.strictObject({
-    maxSandboxes: NonNegativeIntSchema,
+    maxRetainedSandboxes: NonNegativeIntSchema,
+    maxRunningSandboxes: NonNegativeIntSchema,
     maxCommandSeconds: NonNegativeIntSchema,
     maxConcurrentCommandsPerSandbox: NonNegativeIntSchema,
   }),

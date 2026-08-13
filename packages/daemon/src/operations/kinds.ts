@@ -3,6 +3,7 @@ import { z } from "zod";
 
 export const OPERATION_KINDS = [
   "create",
+  "update-metadata",
   "exec",
   "cancel",
   "put-workspace",

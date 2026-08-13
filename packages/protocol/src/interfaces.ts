@@ -22,6 +22,9 @@ import type {
   DestroySandboxRequest,
   DestroyResult,
   SandboxInfo,
+  SandboxSummary,
+  ListSandboxesRequest,
+  UpdateSandboxMetadataRequest,
 } from "./schemas/sandbox.js";
 import type { ExposedPort } from "./schemas/preview.js";
 import type {
@@ -46,9 +49,16 @@ export interface Bootstrap {
  */
 export interface SandboxControl {
   create(req: CreateSandboxRequest): Promise<CreatedSandbox>;
+  listSandboxes(req?: ListSandboxesRequest): Promise<SandboxSummary[]>;
+  open(sessionId: string): Promise<OpenedSandbox>;
   restore(ref: string): Promise<RestoredTarget>;
   /** Static capability description validated when the daemon starts. */
   capabilities(): Promise<BackendCapabilities>;
+}
+
+export interface OpenedSandbox {
+  session: SandboxSession;
+  info: SandboxInfo;
 }
 
 export interface CreatedSandbox {
@@ -70,6 +80,7 @@ export type RestoredTarget =
 
 export interface SandboxSession {
   inspect(): Promise<SandboxInfo>;
+  updateMetadata(req: UpdateSandboxMetadataRequest): Promise<SandboxInfo>;
   startCommand(req: ExecRequest): Promise<StartedCommand>;
   listCommands(): Promise<CommandInfo[]>;
   /** The command must belong to this session. */

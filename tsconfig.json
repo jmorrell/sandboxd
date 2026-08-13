@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/protocol" },
     { "path": "packages/daemon" },
-    { "path": "packages/client" }
+    { "path": "packages/client" },
+    { "path": "packages/opencode-plugin" }
   ]
 }

@@ -46,6 +46,13 @@ export default defineConfig({
       {
         resolve: { alias: sourceAliases },
         test: {
+          name: "opencode-plugin",
+          include: ["packages/opencode-plugin/test/**/*.test.ts"],
+        },
+      },
+      {
+        resolve: { alias: sourceAliases },
+        test: {
           name: "contract",
           include: ["test/contract/**/*.test.ts"],
           testTimeout: 30_000,

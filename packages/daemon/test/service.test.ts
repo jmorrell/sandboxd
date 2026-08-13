@@ -164,6 +164,60 @@ describe("admission policy", () => {
     });
   });
 
+  it("counts stopped disks against retention but not running RAM", async () => {
+    const harness = createLifecycleHarness({
+      maxRetainedSandboxes: 3,
+      maxRunningSandboxes: 1,
+    });
+    try {
+      const first = await harness.service.create(OWNER, createRequest("op-capacity-a"));
+      expect(await codeOf(harness.service.create(OWNER, createRequest("op-capacity-b")))).toBe(
+        "limit-exceeded",
+      );
+      await harness.service.stop({
+        ownerId: OWNER,
+        sessionId: first.sessionId,
+        operationId: "op-capacity-stop",
+        fencingGeneration: 1,
+      });
+      await expect(
+        harness.service.create(OWNER, createRequest("op-capacity-b")),
+      ).resolves.toMatchObject({ info: { state: "ready" } });
+      expect(await harness.backend.listDisks()).toHaveLength(2);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("checks running capacity again when starting a retained sandbox", async () => {
+    const harness = createLifecycleHarness({
+      maxRetainedSandboxes: 3,
+      maxRunningSandboxes: 1,
+    });
+    try {
+      const first = await harness.service.create(OWNER, createRequest("op-start-capacity-a"));
+      await harness.service.stop({
+        ownerId: OWNER,
+        sessionId: first.sessionId,
+        operationId: "op-start-capacity-stop",
+        fencingGeneration: 1,
+      });
+      await harness.service.create(OWNER, createRequest("op-start-capacity-b"));
+      expect(
+        await codeOf(
+          harness.service.start({
+            ownerId: OWNER,
+            sessionId: first.sessionId,
+            operationId: "op-start-capacity-start",
+            fencingGeneration: 1,
+          }),
+        ),
+      ).toBe("limit-exceeded");
+    } finally {
+      harness.dispose();
+    }
+  });
+
   const memoryCases: ReadonlyArray<
     [label: string, hostTotalMb: number, requestMb: number, expected: "ok" | "host-capacity"]
   > = [

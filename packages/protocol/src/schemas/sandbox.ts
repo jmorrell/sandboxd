@@ -15,6 +15,75 @@ import {
 import { SandboxReasonCodeSchema } from "../reason-codes.js";
 import { SandboxStateSchema } from "../states.js";
 
+export const SANDBOX_DESCRIPTION_MAX_BYTES = 4 * 1024;
+export const SANDBOX_REPOSITORY_MAX_BYTES = 2 * 1024;
+export const SANDBOX_TAG_MAX_ENTRIES = 32;
+export const SANDBOX_TAG_KEY_MAX_BYTES = 64;
+export const SANDBOX_TAG_VALUE_MAX_BYTES = 256;
+
+const boundedUtf8 = (maxBytes: number) => z.string().refine(
+  (value) => new TextEncoder().encode(value).byteLength <= maxBytes,
+  { error: `must be at most ${maxBytes} UTF-8 bytes` },
+);
+
+export const SandboxDescriptionSchema = boundedUtf8(SANDBOX_DESCRIPTION_MAX_BYTES);
+export const SandboxRepositorySchema = boundedUtf8(SANDBOX_REPOSITORY_MAX_BYTES)
+  .min(1)
+  .refine((value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.username.length === 0 && parsed.password.length === 0;
+    } catch {
+      // SCP-style Git identities such as git@github.com:owner/repo are not
+      // URLs and their conventional username is not an embedded credential.
+      return true;
+    }
+  }, { error: "repository must not contain credentials" });
+export const SandboxTagKeySchema = boundedUtf8(SANDBOX_TAG_KEY_MAX_BYTES)
+  .min(1)
+  .regex(/^[a-z][a-z0-9._-]*$/u);
+export const SandboxTagValueSchema = boundedUtf8(SANDBOX_TAG_VALUE_MAX_BYTES);
+export const SandboxTagsSchema = z.record(SandboxTagKeySchema, SandboxTagValueSchema)
+  .refine((tags) => Object.keys(tags).length <= SANDBOX_TAG_MAX_ENTRIES, {
+    error: `tags must have at most ${SANDBOX_TAG_MAX_ENTRIES} entries`,
+  });
+export type SandboxTags = z.infer<typeof SandboxTagsSchema>;
+
+export const SandboxMetadataSchema = z.strictObject({
+  description: SandboxDescriptionSchema,
+  repository: SandboxRepositorySchema.optional(),
+  tags: SandboxTagsSchema.optional(),
+});
+export type SandboxMetadata = z.infer<typeof SandboxMetadataSchema>;
+
+export const UpdateSandboxMetadataRequestSchema = SandboxMetadataSchema.extend({
+  operationId: OperationIdSchema,
+});
+export type UpdateSandboxMetadataRequest = z.infer<typeof UpdateSandboxMetadataRequestSchema>;
+
+export const ListSandboxesRequestSchema = z.strictObject({
+  repository: SandboxRepositorySchema.optional(),
+  tags: SandboxTagsSchema.optional(),
+  states: z.array(SandboxStateSchema).max(16).refine(
+    (states) => new Set(states).size === states.length,
+    { error: "states must not contain duplicates" },
+  ).optional(),
+});
+export type ListSandboxesRequest = z.infer<typeof ListSandboxesRequestSchema>;
+
+export const SandboxSummarySchema = z.strictObject({
+  sessionId: SandboxIdSchema,
+  displayName: DisplayNameSchema,
+  description: SandboxDescriptionSchema,
+  repository: SandboxRepositorySchema.optional(),
+  tags: SandboxTagsSchema,
+  state: SandboxStateSchema,
+  createdAt: EpochMillisSchema,
+  updatedAt: EpochMillisSchema,
+  lastActivityAt: EpochMillisSchema,
+});
+export type SandboxSummary = z.infer<typeof SandboxSummarySchema>;
+
 // --------------------------------------------------------------------------
 // Resource bounds
 // --------------------------------------------------------------------------
@@ -65,11 +134,14 @@ export const PortDeclarationsSchema = z.array(PortDeclarationSchema).max(1);
 // CreateSandboxRequest
 // --------------------------------------------------------------------------
 
-export const TTL_SECONDS_MAX = 86_400;
-export const TTL_SECONDS_DEFAULT = 14_400;
+export const TTL_SECONDS_MAX = 30 * 24 * 60 * 60;
+export const TTL_SECONDS_DEFAULT = TTL_SECONDS_MAX;
 
 export const CreateSandboxRequestSchema = z.strictObject({
   operationId: OperationIdSchema,
+  description: SandboxDescriptionSchema.optional(),
+  repository: SandboxRepositorySchema.optional(),
+  tags: SandboxTagsSchema.optional(),
 
   ttlSeconds: z.int().min(1).max(TTL_SECONDS_MAX).optional(),
   exposePorts: PortDeclarationsSchema.optional(),

@@ -19,7 +19,8 @@ const BASE = {
   },
   secrets: { injection: false },
   limits: {
-    maxSandboxes: 2,
+    maxRetainedSandboxes: 20,
+    maxRunningSandboxes: 2,
     maxCommandSeconds: 1800,
     maxConcurrentCommandsPerSandbox: 8,
   },

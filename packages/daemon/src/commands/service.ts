@@ -62,6 +62,7 @@ import type { OperationEnv } from "../operations/envelope.js";
 import { mintRef } from "../refs/sturdy-refs.js";
 import { requireSandboxRow } from "../sandboxes/rows.js";
 import { assertAdmissible } from "../sandboxes/state-machine.js";
+import { touchSandboxActivity } from "../sandboxes/activity.js";
 import { SessionMutex } from "../sessions/mutex.js";
 import {
   INSTRUMENTATION_NAME,
@@ -719,6 +720,7 @@ export class CommandService implements CommandRuntime {
         state: mapped.state,
         event: { kind: "error", reasonCode: mapped.reason },
         reasonCode: mapped.reason,
+        inTransaction: (db) => touchSandboxActivity(db, live.sessionId, this.#clock.now()),
       });
       this.#finishLiveSpan(live, mapped.state, undefined, mapped.reason);
       return;
@@ -731,6 +733,7 @@ export class CommandService implements CommandRuntime {
         state: exitCode === 0 ? "succeeded" : "failed",
         event: { kind: "exit", exitCode },
         exitCode,
+        inTransaction: (db) => touchSandboxActivity(db, live.sessionId, this.#clock.now()),
       });
       this.#finishLiveSpan(
         live,
@@ -751,6 +754,7 @@ export class CommandService implements CommandRuntime {
       state: mapped.state,
       event: { kind: "error", reasonCode: mapped.reason },
       reasonCode: mapped.reason,
+      inTransaction: (db) => touchSandboxActivity(db, live.sessionId, this.#clock.now()),
     });
     this.#finishLiveSpan(live, mapped.state, undefined, mapped.reason);
   }

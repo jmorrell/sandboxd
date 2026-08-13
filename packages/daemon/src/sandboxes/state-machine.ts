@@ -14,6 +14,7 @@ export const ADMISSIBLE_STATES: Readonly<Record<OperationKind, readonly SandboxS
   Object.freeze({
     // `create` mints the row; there is no prior state to check.
     create: [],
+    "update-metadata": ["ready", "stopped", "failed"],
     exec: ["ready"],
     cancel: ["ready"],
     "put-workspace": ["ready"],

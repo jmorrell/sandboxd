@@ -20,6 +20,7 @@ import type { Journal } from "../journal/db.js";
 import { hashParams } from "../journal/params-hash.js";
 import type { JsonValue } from "../json.js";
 import { SessionMutex } from "../sessions/mutex.js";
+import { touchSandboxActivity } from "../sandboxes/activity.js";
 import {
   SANDBOXD_ATTRIBUTES,
   definedAttributes,
@@ -158,6 +159,8 @@ export interface RunOperationSpec<TRecord extends JsonValue, TValue = TRecord> {
    * (only legitimate when no sandbox row exists yet, i.e. `create`).
    */
   readonly fencingGeneration: number | null;
+  /** Whether admission extends the sandbox's activity-based expiry. */
+  readonly touchActivity?: boolean;
   /** Admit-phase resource-state transition. Throw to refuse admission. */
   readonly admit?: (ctx: AdmitContext) => void;
   /** The external effect. */
@@ -440,6 +443,12 @@ function admitTransaction<TRecord extends JsonValue, TValue>(
       boundSessionId = sessionId;
     },
   });
+
+  // An admitted sandbox operation is meaningful activity even if its external
+  // effect later fails. Reads and idempotent replays do not extend retention.
+  if (boundSessionId !== null && spec.touchActivity !== false) {
+    touchSandboxActivity(db, boundSessionId, now);
+  }
 
   db.prepare(INSERT_OPERATION).run(
     identity.ownerId,

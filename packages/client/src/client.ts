@@ -31,6 +31,9 @@ import type {
   PutWorkspaceRequest,
   ExposedPort,
   SandboxInfo,
+  SandboxSummary,
+  ListSandboxesRequest,
+  UpdateSandboxMetadataRequest,
   WorkspaceRevision,
   WorkspaceCheckpoint,
   SandboxdError,
@@ -64,6 +67,7 @@ export interface ClientStartedCommand {
 
 export interface ClientSession {
   inspect(): Promise<SandboxInfo>;
+  updateMetadata(request: UpdateSandboxMetadataRequest): Promise<SandboxInfo>;
   /** Start a managed command and return its handle after launch. */
   startCommand(request: ExecRequest): Promise<ClientStartedCommand>;
   listCommands(): Promise<CommandInfo[]>;
@@ -84,12 +88,19 @@ export interface ClientCreatedSandbox {
   info: SandboxInfo;
 }
 
+export interface ClientOpenedSandbox {
+  session: ClientSession;
+  info: SandboxInfo;
+}
+
 export type ClientRestoredTarget =
   | { kind: "session"; session: ClientSession; info: SandboxInfo }
   | { kind: "command"; command: ClientCommand; info: CommandInfo };
 
 export interface ClientControl {
   create(request: CreateSandboxRequest): Promise<ClientCreatedSandbox>;
+  listSandboxes(request?: ListSandboxesRequest): Promise<SandboxSummary[]>;
+  open(sessionId: string): Promise<ClientOpenedSandbox>;
   restore(ref: string): Promise<ClientRestoredTarget>;
   capabilities(): Promise<BackendCapabilities>;
 }
@@ -226,6 +237,7 @@ function wrapCommand(remote: RemoteCommand): ClientCommand {
 function wrapSession(remote: RemoteSession): ClientSession {
   return {
     inspect: async () => remote.inspect(),
+    updateMetadata: async (request) => remote.updateMetadata(request),
     startCommand: async (request) => {
       const started = await remote.startCommand(request);
       return {
@@ -257,6 +269,11 @@ function wrapControl(remote: RemoteControl): ClientControl {
         sessionRef: created.sessionRef,
         info: created.info,
       };
+    },
+    listSandboxes: async (request) => remote.listSandboxes(request),
+    open: async (sessionId) => {
+      const opened = await remote.open(sessionId);
+      return { session: wrapSession(opened.session), info: opened.info };
     },
     restore: async (ref) => {
       const target = await remote.restore(ref);

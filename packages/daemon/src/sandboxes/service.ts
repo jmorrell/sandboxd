@@ -13,6 +13,9 @@ import type {
   DestroyResult,
   Permission,
   SandboxInfo,
+  SandboxSummary,
+  ListSandboxesRequest,
+  UpdateSandboxMetadataRequest,
   SandboxState,
 } from "@sandboxd/protocol";
 import {
@@ -21,6 +24,8 @@ import {
   PERMISSIONS,
   PermissionPolicySchema,
   SandboxInfoSchema,
+  ListSandboxesRequestSchema,
+  UpdateSandboxMetadataRequestSchema,
   createSandboxdError,
 } from "@sandboxd/protocol";
 
@@ -43,9 +48,10 @@ import { SessionMutex } from "../sessions/mutex.js";
 import type { IdSource, NameSource } from "./naming.js";
 import { CryptoIdSource, machineNameFor } from "./naming.js";
 import type { SandboxRow } from "./rows.js";
-import { loadSandboxRow, requireSandboxRow, toSandboxInfo } from "./rows.js";
+import { loadSandboxRow, requireSandboxRow, toSandboxInfo, toSandboxSummary, sandboxTags } from "./rows.js";
 import { assertAdmissible } from "./state-machine.js";
 import { initializeWorkspaceLayout } from "../workspaces/service.js";
+import { touchSandboxActivity } from "./activity.js";
 import { SANDBOXD_ATTRIBUTES, definedAttributes, setMainSpanAttributes } from "../telemetry/index.js";
 
 // --------------------------------------------------------------------------
@@ -59,6 +65,12 @@ export interface LifecycleRequest {
   readonly operationId: string;
   readonly fencingGeneration: number;
 }
+
+interface StopRequest extends LifecycleRequest {
+  readonly idleBefore?: number;
+}
+
+class IdleStopNotEligibleError extends Error {}
 
 export interface DestroyRequest extends LifecycleRequest {
   readonly discardWorkspace?: boolean;
@@ -197,13 +209,96 @@ export class SandboxService {
   // ------------------------------------------------------------------------
 
   async inspect(sessionId: string): Promise<SandboxInfo> {
-    const row = loadSandboxRow(this.#journal.db, sessionId);
+    const row = this.#journal.withTx((db) => {
+      const current = loadSandboxRow(db, sessionId);
+      if (current === undefined) return undefined;
+      touchSandboxActivity(db, sessionId, this.#clock.now());
+      return requireSandboxRow(db, sessionId);
+    });
     if (row === undefined) {
       throw failure(createSandboxdError("invalid-reference"), {
         internalReason: "session-row-missing",
       });
     }
     return toSandboxInfo(row);
+  }
+
+  listSandboxes(ownerId: string, request: ListSandboxesRequest = {}): SandboxSummary[] {
+    const req = ListSandboxesRequestSchema.parse(request);
+    const rows = this.#journal.queryAll<SandboxRow>(
+      `SELECT * FROM sandboxes
+        WHERE owner_id = ?
+          AND (? IS NULL OR repository = ?)
+        ORDER BY last_activity_at DESC, created_at DESC`,
+      ownerId,
+      req.repository ?? null,
+      req.repository ?? null,
+    );
+    return rows
+      .filter((row) => req.states === undefined || req.states.includes(row.state))
+      .filter((row) => {
+        if (req.tags === undefined) return true;
+        const tags = sandboxTags(row);
+        return Object.entries(req.tags).every(([key, value]) => tags[key] === value);
+      })
+      .map(toSandboxSummary);
+  }
+
+  open(ownerId: string, sessionId: string): SandboxInfo {
+    const row = this.#journal.withTx((db) => {
+      const current = loadSandboxRow(db, sessionId);
+      if (current === undefined || current.owner_id !== ownerId || current.state === "destroyed") {
+        return current;
+      }
+      touchSandboxActivity(db, sessionId, this.#clock.now());
+      return requireSandboxRow(db, sessionId);
+    });
+    if (row === undefined || row.owner_id !== ownerId || row.state === "destroyed") {
+      throw failure(createSandboxdError("invalid-reference"), { internalReason: "session-open-unusable" });
+    }
+    return toSandboxInfo(row);
+  }
+
+  async updateMetadata(request: LifecycleRequest & UpdateSandboxMetadataRequest): Promise<SandboxInfo> {
+    const candidate: UpdateSandboxMetadataRequest = {
+      operationId: request.operationId,
+      description: request.description,
+    };
+    if (request.repository !== undefined) candidate.repository = request.repository;
+    if (request.tags !== undefined) candidate.tags = request.tags;
+    const req = UpdateSandboxMetadataRequestSchema.parse(candidate);
+    const outcome = await runOperation<JsonObject, SandboxInfo>(this.#env, {
+      ownerId: request.ownerId,
+      operationId: req.operationId,
+      kind: "update-metadata",
+      sessionId: request.sessionId,
+      fencingGeneration: request.fencingGeneration,
+      params: {
+        description: req.description,
+        repository: req.repository ?? null,
+        tags: req.tags ?? {},
+      },
+      effect: () => ({}),
+      resolve: (ctx) => {
+        ctx.db.prepare(
+          `UPDATE sandboxes
+              SET description = ?, repository = ?, tags_json = ?, updated_at = ?, last_activity_at = ?
+            WHERE session_id = ? AND owner_id = ?`,
+        ).run(
+          req.description,
+          req.repository ?? null,
+          JSON.stringify(req.tags ?? {}),
+          ctx.now,
+          ctx.now,
+          request.sessionId,
+          request.ownerId,
+        );
+        const info = toSandboxInfo(requireSandboxRow(ctx.db, request.sessionId));
+        return { record: asJson(info), value: info };
+      },
+      materialize: (record) => SandboxInfoSchema.parse(record),
+    });
+    return outcome.value;
   }
 
   /** Return the predeclared loopback mapping without probing or waking the VM. */
@@ -259,6 +354,9 @@ export class SandboxService {
       params: {
         ttlSeconds: req.ttlSeconds ?? null,
         exposePorts: req.exposePorts ?? [],
+        description: req.description ?? "",
+        repository: req.repository ?? null,
+        tags: req.tags ?? {},
       },
       admit: (ctx) => {
         this.#admitCreate(ctx.db, ctx.now, ownerId, req, ttlSeconds, wantsPreview, (assigned) => {
@@ -376,32 +474,19 @@ export class SandboxService {
   ): void {
     this.#journal.assertStateVolumeFree(this.#config.minStateVolumeFreeBytes);
 
-    const totals = db
+    const retained = db
       .prepare(
-        `SELECT count(*) AS n, COALESCE(sum(memory_mb), 0) AS mb
-           FROM sandboxes WHERE state != 'destroyed'`,
+        `SELECT count(*) AS n FROM sandboxes WHERE state != 'destroyed'`,
       )
-      .get() as { n: number; mb: number };
+      .get() as { n: number };
 
-    if (totals.n >= this.#config.maxSandboxes) {
+    if (retained.n >= this.#config.maxRetainedSandboxes) {
       throw failure(
-        createSandboxdError("limit-exceeded", { details: { limit: this.#config.maxSandboxes } }),
-        { internalReason: "max-sandboxes" },
+        createSandboxdError("limit-exceeded", { details: { limit: this.#config.maxRetainedSandboxes } }),
+        { internalReason: "max-retained-sandboxes" },
       );
     }
-
-    const headroomMb = this.#config.hostTotalMb - this.#config.hostReserveMb - totals.mb;
-    if (headroomMb < this.#config.resourceAllocation.memoryMb) {
-      throw failure(createSandboxdError("host-capacity"), {
-        internalReason: "memory-reservation",
-      });
-    }
-
-    if (this.#hostMemAvailableMb() < this.#config.minHostMemAvailableMb) {
-      throw failure(createSandboxdError("host-capacity"), {
-        internalReason: "host-mem-available",
-      });
-    }
+    this.#assertRunningCapacity(db);
 
     const displayName = pickUniqueDisplayName(
       this.#names,
@@ -414,14 +499,15 @@ export class SandboxService {
     const sessionId = this.#ids.sandboxId();
     const machineName = machineNameFor(displayName);
     const hostPort = wantsPreview ? this.#allocateHostPort(db) : null;
-  const guestPort = wantsPreview ? ((req.exposePorts ?? [])[0]?.guest ?? null) : null;
+    const guestPort = wantsPreview ? ((req.exposePorts ?? [])[0]?.guest ?? null) : null;
 
     db.prepare(
       `INSERT INTO sandboxes (session_id, display_name, machine_name, owner_id, state,
                               fencing_generation, workspace_generation, cpus, memory_mb,
                               storage_gb, preview_host_port, preview_guest_port, ttl_seconds,
-                              created_at, expires_at, destroyed_at, last_error_code)
-            VALUES (?, ?, ?, ?, 'creating', 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+                              created_at, expires_at, destroyed_at, last_error_code,
+                              description, repository, tags_json, updated_at, last_activity_at)
+            VALUES (?, ?, ?, ?, 'creating', 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
     ).run(
       sessionId,
       displayName,
@@ -435,9 +521,43 @@ export class SandboxService {
       ttlSeconds,
       now,
       now + ttlSeconds * 1000,
+      req.description ?? "",
+      req.repository ?? null,
+      JSON.stringify(req.tags ?? {}),
+      now,
+      now,
     );
 
     assign({ sessionId, machineName, hostPort });
+  }
+
+  #assertRunningCapacity(db: OperationEnv["journal"]["db"]): void {
+    const running = db
+      .prepare(
+        `SELECT count(*) AS n, COALESCE(sum(memory_mb), 0) AS mb
+           FROM sandboxes
+          WHERE state NOT IN ('stopped', 'destroyed')`,
+      )
+      .get() as { n: number; mb: number };
+    if (running.n >= this.#config.maxRunningSandboxes) {
+      throw failure(
+        createSandboxdError("limit-exceeded", {
+          details: { limit: this.#config.maxRunningSandboxes },
+        }),
+        { internalReason: "max-running-sandboxes" },
+      );
+    }
+    const headroomMb = this.#config.hostTotalMb - this.#config.hostReserveMb - running.mb;
+    if (headroomMb < this.#config.resourceAllocation.memoryMb) {
+      throw failure(createSandboxdError("host-capacity"), {
+        internalReason: "memory-reservation",
+      });
+    }
+    if (this.#hostMemAvailableMb() < this.#config.minHostMemAvailableMb) {
+      throw failure(createSandboxdError("host-capacity"), {
+        internalReason: "host-mem-available",
+      });
+    }
   }
 
   #allocateHostPort(db: OperationEnv["journal"]["db"]): number {
@@ -458,7 +578,7 @@ export class SandboxService {
   }
 
 
-  async stop(request: LifecycleRequest): Promise<SandboxInfo> {
+  async stop(request: StopRequest): Promise<SandboxInfo> {
     let machineName = "";
     let previousState: SandboxState = "ready";
 
@@ -468,9 +588,23 @@ export class SandboxService {
       kind: "stop",
       sessionId: request.sessionId,
       fencingGeneration: request.fencingGeneration,
+      touchActivity: request.idleBefore === undefined,
       params: {},
       admit: (ctx) => {
         const row = requireSandboxRow(ctx.db, request.sessionId);
+        if (request.idleBefore !== undefined) {
+          const activeCommand = ctx.db
+            .prepare(
+              `SELECT 1 FROM commands
+                WHERE session_id = ?
+                  AND state IN ('accepted', 'running', 'cancel_requested')
+                LIMIT 1`,
+            )
+            .get(request.sessionId);
+          if (row.state !== "ready" || row.last_activity_at > request.idleBefore || activeCommand) {
+            throw new IdleStopNotEligibleError();
+          }
+        }
         assertAdmissible(row.state, "stop");
         previousState = row.state;
         machineName = row.machine_name;
@@ -522,6 +656,7 @@ export class SandboxService {
       admit: (ctx) => {
         const row = requireSandboxRow(ctx.db, request.sessionId);
         assertAdmissible(row.state, "start");
+        this.#assertRunningCapacity(ctx.db);
         previousState = row.state;
         machineName = row.machine_name;
         ctx.db
@@ -558,6 +693,24 @@ export class SandboxService {
     return outcome.value;
   }
 
+  /** Stop a ready sandbox only if it remained inactive through `idleBefore`. */
+  async stopIdle(sessionId: string, idleBefore: number): Promise<SandboxInfo | null> {
+    const row = loadSandboxRow(this.#journal.db, sessionId);
+    if (row === undefined) return null;
+    try {
+      return await this.stop({
+        ownerId: row.owner_id,
+        sessionId,
+        operationId: `idle-stop:${sessionId}:${idleBefore}`,
+        fencingGeneration: row.fencing_generation,
+        idleBefore,
+      });
+    } catch (error) {
+      if (error instanceof IdleStopNotEligibleError) return null;
+      throw error;
+    }
+  }
+
 
   async destroy(request: DestroyRequest): Promise<DestroyResult> {
     return this.#destroy(request, "destroy");
@@ -575,6 +728,7 @@ export class SandboxService {
       kind: "destroy",
       sessionId: request.sessionId,
       fencingGeneration: request.fencingGeneration,
+      touchActivity: reason !== "expiry",
       params: { discardWorkspace },
       admit: (ctx) => {
         const row = requireSandboxRow(ctx.db, request.sessionId);

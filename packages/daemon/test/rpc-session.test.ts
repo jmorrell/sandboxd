@@ -134,7 +134,8 @@ describe("capabilities", () => {
     expect(capabilities.workspace.checkpoint).toBe(true);
     expect(capabilities.network.guestEgress).toBe("disabled");
     expect(capabilities.secrets.injection).toBe(false);
-    expect(capabilities.limits.maxSandboxes).toBe(h.config.maxSandboxes);
+    expect(capabilities.limits.maxRetainedSandboxes).toBe(h.config.maxRetainedSandboxes);
+    expect(capabilities.limits.maxRunningSandboxes).toBe(h.config.maxRunningSandboxes);
     // Every claim is present, not merely falsy.
     for (const key of ["exec", "streamingOutput", "outputReplay", "stdin", "signals", "pty", "survivesDaemonRestart"]) {
       expect(capabilities.process).toHaveProperty(key);
