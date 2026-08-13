@@ -1,11 +1,9 @@
 # sandboxd OpenCode plugin
 
 This package is the OpenCode integration for a running `sandboxd` daemon. It
-registers two uniquely named diagnostic tools:
+registers one uniquely named diagnostic tool:
 
 - `sandboxd_capabilities` reports the daemon's capability document.
-- `sandboxd_run` provisions one independent sandbox per OpenCode session and
-  runs a shell command from `/workspace`.
 
 It also replaces OpenCode's standard `bash`, `read`, `write`, `edit`, `ls`,
 `glob`, and `grep` tools. Those tools resolve the sandbox associated with the
