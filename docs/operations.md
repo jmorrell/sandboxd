@@ -173,9 +173,7 @@ is therefore `.sandbox/Dockerfile` or the root `Dockerfile`, not content under
 Dockerfile detection, building, and digest resolution are implemented by
 `sandboxd-admin prepare-image`. sandboxd does not interpret provider-specific
 machine definition formats; providers consume the daemon-selected OCI image
-and sandboxd's own resource and lifecycle policy. Prepared golden VMs and
-`forkBatch()` remain an optimization after correctness and image provenance
-are stable.
+and sandboxd's own resource and lifecycle policy.
 
 ## Acceptance on Debian
 
@@ -194,5 +192,5 @@ sudo -u sandboxd env \
   npm run test:integration --prefix /opt/sandboxd
 ```
 
-See [`test/ACCEPTANCE.md`](../test/ACCEPTANCE.md) for the requirement-to-test
-map and the division between real-boundary and deterministic failure tests.
+See [testing and validation](testing.md) for the division between live-boundary
+and deterministic failure tests.

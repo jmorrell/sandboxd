@@ -1,9 +1,7 @@
 # Project guidance
 
-- `SPEC.md` is the implemented durability/security contract. `TELEMETRY_SPEC.md`
-  is the implemented telemetry contract. `AGENT_SANDBOX_API_SPEC.md` is a
-  **proposed** portable API revision; do not assume its unimplemented methods
-  exist.
+- Start with `docs/README.md`. The documents describe the implemented system;
+  code, database migrations, and tests are authoritative if behavior differs.
 - The SQLite journal is the system of record. Backend state, command streams,
   and telemetry are observations, not substitutes for durable journal truth.
   Preserve the three-phase operation envelope, idempotent replay, fencing, and
@@ -22,6 +20,6 @@
   `otel-desktop-viewer` JSON-RPC API (`searchTraces`, `searchSpans`,
   `searchMetricSummaries`, and `getMetric`) because its DuckDB is writer-locked
   while the viewer runs.
-- Before diagnosing command-settlement failures, read
-  `docs/fake-command-settlement-race.md`. One fake-backend fault seam is known
-  to be timing-sensitive even though the live Debian suite passes.
+- The fake backend creates real detached host process groups. Test harnesses
+  must call `FakeBackend.reapAll()` during disposal so managed commands cannot
+  outlive a test run.
